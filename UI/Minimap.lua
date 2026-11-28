@@ -203,11 +203,48 @@ function UI.RefreshMinimap()
     DrawSegment(state)
 end
 
+local minimapButton
+
+local function EnsureMinimapButton()
+    if minimapButton or not Minimap then
+        return minimapButton
+    end
+    -- Parent to the cluster / UIParent so the circular minimap mask does not clip it.
+    local parent = _G.MinimapCluster or UIParent
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    minimapButton = CreateFrame("Button", "WayorderMinimapButton", parent, template)
+    minimapButton:SetSize(40, 28)
+    minimapButton:SetPoint("TOPRIGHT", Minimap, "TOPLEFT", -6, 0)
+    minimapButton:SetFrameStrata("MEDIUM")
+    minimapButton:SetFrameLevel(((Minimap.GetFrameLevel and Minimap:GetFrameLevel()) or 0) + 16)
+    minimapButton:EnableMouse(true)
+    minimapButton:RegisterForClicks("LeftButtonUp")
+    UI.Draw.ApplyBackdrop(minimapButton, 0.08, 0.16, 0.22, 0.96, 0.35, 0.75, 1.0, 1)
+    minimapButton.label = minimapButton:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    minimapButton.label:SetPoint("CENTER")
+    minimapButton.label:SetText(L.UI_MINIMAP_BUTTON)
+    minimapButton.label:SetTextColor(0.85, 0.95, 1)
+    minimapButton:SetScript("OnClick", function()
+        UI.OpenSelector()
+    end)
+    minimapButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+        GameTooltip:SetText(L.UI_MINIMAP_TIP, 1, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    minimapButton:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    minimapButton:Show()
+    return minimapButton
+end
+
 function UI.InitMinimap()
     if not Minimap then
         return
     end
     EnsureOverlay()
+    EnsureMinimapButton()
     if not overlay.ticker then
         overlay:SetScript("OnUpdate", function(_, elapsed)
             lastUpdate = lastUpdate + elapsed

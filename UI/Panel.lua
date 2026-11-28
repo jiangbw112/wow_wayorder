@@ -134,9 +134,8 @@ local function EnsurePanel()
     confirmButton:SetPoint("BOTTOMLEFT", 16, 80)
     confirmButton:Hide()
 
-    clearButton = UI.Draw.NewButton(panel, L.UI_CLEAR_STOPS, 80, 24, function()
-        suppressPrefill = true
-        addon.Destinations.Clear()
+    clearButton = UI.Draw.NewButton(panel, L.UI_CLEAR_ALL, 100, 24, function()
+        UI.ClearAll()
     end)
     clearButton:SetPoint("BOTTOMRIGHT", -16, 80)
 
@@ -428,6 +427,10 @@ local function StatusMessage(state)
         return L.UI_NO_STOPS_HINT
     end
     return ""
+end
+
+function UI.SetSuppressPrefill(value)
+    suppressPrefill = not not value
 end
 
 function UI.PrefillTurnInsIfEmpty()

@@ -406,29 +406,38 @@ local function EnsureChip()
     if chip or not WorldMapFrame then
         return chip
     end
-    local parent = WorldMapFrame.BorderFrame or WorldMapFrame
+    -- Parent to the map frame itself so BorderFrame does not clip the chips.
+    local parent = WorldMapFrame
     local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    local anchor = WorldMapFrame.ScrollContainer or parent
+
+    -- Put the stop picker in the corner so it is the first control players see.
+    pickerButton = CreateFrame("Button", "WayorderMapPickerButton", parent, template)
+    pickerButton:SetSize(128, 32)
+    pickerButton:SetPoint("TOPRIGHT", anchor, "TOPRIGHT", -12, -12)
+    pickerButton:SetFrameStrata("DIALOG")
+    pickerButton:SetFrameLevel(100)
+    pickerButton:EnableMouse(true)
+    UI.Draw.ApplyBackdrop(pickerButton, 0.08, 0.16, 0.22, 0.96, 0.35, 0.75, 1.0, 1)
+    pickerButton.label = pickerButton:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    pickerButton.label:SetPoint("CENTER")
+    pickerButton.label:SetText(L.UI_OPEN_PICKER)
+    pickerButton.label:SetTextColor(0.85, 0.95, 1)
+    pickerButton:SetScript("OnClick", function()
+        UI.ShowPanel()
+    end)
+
     chip = CreateFrame("Button", "WayorderMapLayerChip", parent, template)
-    chip:SetSize(132, 28)
-    chip:SetPoint("TOPRIGHT", WorldMapFrame.ScrollContainer or parent, "TOPRIGHT", -10, -10)
-    chip:SetFrameStrata("HIGH")
-    UI.Draw.ApplyBackdrop(chip, 0.07, 0.08, 0.10, 0.92, 0.40, 0.48, 0.55, 0.95)
+    chip:SetSize(132, 32)
+    chip:SetPoint("RIGHT", pickerButton, "LEFT", -6, 0)
+    chip:SetFrameStrata("DIALOG")
+    chip:SetFrameLevel(100)
+    chip:EnableMouse(true)
+    UI.Draw.ApplyBackdrop(chip, 0.07, 0.08, 0.10, 0.96, 0.40, 0.48, 0.55, 0.95)
     chip.label = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     chip.label:SetPoint("CENTER")
     chip:SetScript("OnClick", function()
         addon.SetEnabled(not addon.GetEnabled(), { silent = true })
-    end)
-
-    pickerButton = CreateFrame("Button", "WayorderMapPickerButton", parent, template)
-    pickerButton:SetSize(72, 28)
-    pickerButton:SetPoint("RIGHT", chip, "LEFT", -6, 0)
-    pickerButton:SetFrameStrata("HIGH")
-    UI.Draw.ApplyBackdrop(pickerButton, 0.07, 0.08, 0.10, 0.92, 0.40, 0.48, 0.55, 0.95)
-    pickerButton.label = pickerButton:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    pickerButton.label:SetPoint("CENTER")
-    pickerButton.label:SetText(L.UI_OPEN_PICKER)
-    pickerButton:SetScript("OnClick", function()
-        UI.ShowPanel()
     end)
     return chip
 end

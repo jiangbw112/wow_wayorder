@@ -390,6 +390,9 @@ local function OnSlash(msg)
     elseif cmd == "clearstops" then
         addon.Destinations.Clear()
         Util.Print(L.CLEARED_STOPS)
+    elseif cmd == "clearall" then
+        addon.UI.ClearAll()
+        Util.Print(L.CLEARED_ALL)
     elseif cmd == "route" then
         local confirm = string.lower(rest) == "confirm"
         if confirm then
@@ -523,7 +526,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
         if addon.UI and addon.UI.Init then
             addon.UI.Init()
         end
-        Util.Print(string.format("已加载 %s。打开世界地图后可用航线面板勾选停靠并规划。%s", addon.Version, L.HELP))
+        Util.Print(string.format(L.LOADED, addon.Version))
     elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "WAYPOINT_UPDATE" then
         local changed = addon.Destinations.RefreshQuestStops()
         MaybeReplan(changed)

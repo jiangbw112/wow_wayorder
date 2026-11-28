@@ -35,6 +35,17 @@ function RouteData.GetSelectedId()
     return selectedId
 end
 
+-- Drop the last plan so the UI no longer draws a route. Does not touch
+-- Destinations or official user waypoints; UI.ClearAll coordinates those.
+function RouteData.Clear()
+    lastRequest = nil
+    lastResult = nil
+    lastBundle = nil
+    selectedId = nil
+    allowApproximate = false
+    addon.Util.Notify("DISPLAY_UPDATED")
+end
+
 function RouteData.GetSelectedResult()
     if lastBundle and lastBundle.alternatives then
         local i
