@@ -16,10 +16,14 @@ local lastList = {}
 local snapList = nil
 local snapById = nil
 
--- Becomes true only after a quest-log event where GetNumQuestLogEntries
--- returned a number. Offline clients and the login window stay "not ready"
--- so missing entries are not treated as abandoned/completed quests.
-local logSeen = false
+-- Session state for safe stop cleanup. A numeric GetNumQuestLogEntries()
+-- (including 0) is not enough to delete saved stops: login often flashes
+-- an empty log first.
+-- seenThisSession: quest IDs observed in a snapshot after NoteLogEvent.
+-- stable: the log has settled after login (later update or delayed refresh).
+local seenThisSession = {}
+local numericEventCount = 0
+local stable = false
 
 local function TitleFor(questID, info)
     if info and info.title and info.title ~= "" then
@@ -125,19 +129,78 @@ function QuestLog.Invalidate()
 end
 
 -- Call when QUEST_LOG_UPDATE / QUEST_WATCH_UPDATE / WAYPOINT_UPDATE fire.
--- Marks the log ready only when the official entry count is a number.
+-- A numeric count (including 0) is recorded but does not mark the log
+-- stable and does not, by itself, authorize deleting unseen saved stops.
 function QuestLog.NoteLogEvent()
     QuestLog.Invalidate()
     if C_QuestLog and C_QuestLog.GetNumQuestLogEntries then
         local num = C_QuestLog.GetNumQuestLogEntries()
         if type(num) == "number" then
-            logSeen = true
+            numericEventCount = numericEventCount + 1
         end
     end
 end
 
+-- True after at least one numeric log event. Not a deletion gate:
+-- an empty login flash is also a numeric event.
 function QuestLog.IsReady()
-    return logSeen
+    return numericEventCount > 0
+end
+
+function QuestLog.IsStable()
+    return stable
+end
+
+-- Called after the post-login log has settled (a later update or a
+-- delayed refresh). Unseen saved stops may then be cleaned up.
+function QuestLog.MarkStable()
+    if numericEventCount > 0 then
+        stable = true
+    end
+end
+
+-- Test helper: clear session memory without reloading the module.
+function QuestLog.ResetSessionState()
+    seenThisSession = {}
+    numericEventCount = 0
+    stable = false
+    snapList = nil
+    snapById = nil
+end
+
+function QuestLog.WasSeenThisSession(questID)
+    return questID ~= nil and seenThisSession[questID] == true
+end
+
+-- Deletion rule for a quest stop whose id is missing from the current snapshot:
+--   * drop if this quest id appeared in a ready snapshot earlier this session
+--     and is now gone (completed/abandoned while playing);
+--   * drop never-seen ids only after the log is stable (offline completion);
+--   * never drop just because the first numeric reading was 0 or because this
+--     is the first ready snapshot after login.
+function QuestLog.CanDropMissing(questID)
+    if not questID then
+        return false
+    end
+    if seenThisSession[questID] then
+        return true
+    end
+    return stable
+end
+
+local function RememberSnapshot(entries)
+    -- Only remember ids from snapshots taken after a numeric log event.
+    -- Unready enumerations (login, offline tests) must not mark ids as seen.
+    if numericEventCount < 1 or not entries then
+        return
+    end
+    local i
+    for i = 1, #entries do
+        local questID = entries[i].questID
+        if questID then
+            seenThisSession[questID] = true
+        end
+    end
 end
 
 -- Build a questID-indexed snapshot for a refresh batch. Invalidated by
@@ -145,6 +208,7 @@ end
 function QuestLog.Capture()
     snapList = EnumerateFresh()
     snapById = IndexEntries(snapList)
+    RememberSnapshot(snapList)
     return snapList, snapById
 end
 

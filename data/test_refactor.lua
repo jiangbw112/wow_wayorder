@@ -82,8 +82,22 @@ local function check(name, cond, detail)
 end
 
 local function resetStops()
+    if addon.QuestLog and addon.QuestLog.ResetSessionState then
+        addon.QuestLog.ResetSessionState()
+    end
     _G.WayorderDB = { stops = {} }
     addon.Destinations.Clear()
+end
+
+local function stopIds()
+    local out = {}
+    local stops = addon.Destinations.GetStops()
+    local i
+    for i = 1, #stops do
+        out[#out + 1] = stops[i].questId or stops[i].questID
+    end
+    table.sort(out)
+    return table.concat(out, ",")
 end
 
 -- ----- 1. QuestLog snapshot: one enumerate, many Find hits -----
@@ -161,15 +175,97 @@ changed = addon.Destinations.RefreshQuestStops()
 check("log-not-ready does not delete missing quest", addon.Destinations.Count() == 2, addon.Destinations.Count())
 check("log-not-ready missing quest is unchanged/no persist unless fields change", changed == false and persistNotifies == 0, tostring(changed) .. " " .. tostring(persistNotifies))
 
--- After a confirmed log event, the abandoned quest is removed.
+-- NoteLogEvent after unready refreshes is NOT enough to drop a quest that
+-- has never appeared in a ready snapshot (first ready snapshot after login).
 addon.QuestLog.NoteLogEvent()
-check("NoteLogEvent marks log ready", addon.QuestLog.IsReady() == true)
+check("NoteLogEvent with a numeric count sets IsReady", addon.QuestLog.IsReady() == true)
+check("first numeric event is not yet stable", addon.QuestLog.IsStable() == false)
 persistNotifies = 0
 changed = addon.Destinations.RefreshQuestStops()
-check("ready log deletes abandoned quest stop", changed == true and addon.Destinations.Count() == 1, tostring(changed) .. " count=" .. tostring(addon.Destinations.Count()))
-check("delete persists", persistNotifies == 1, persistNotifies)
-local remaining = addon.Destinations.GetStops()[1]
-check("remaining stop is quest 10", remaining and (remaining.questId or remaining.questID) == 10)
+check("first ready snapshot does not wipe unseen saved stops", addon.Destinations.Count() == 2, stopIds())
+check("first ready snapshot does not persist a deletion", changed == false and persistNotifies == 0, tostring(changed) .. " " .. tostring(persistNotifies))
+
+-- ----- Login empty flash must not wipe saved stops -----
+resetStops()
+questLog = {
+    { questID = 10, title = "A", isHeader = false, ready = true },
+    { questID = 20, title = "B", isHeader = false, ready = false },
+}
+official[10] = { 1453, 0.1, 0.2 }
+official[20] = { 1454, 0.3, 0.4 }
+ok = addon.Destinations.AddQuestID(10)
+check("flash setup add 10", ok)
+ok = addon.Destinations.AddQuestID(20)
+check("flash setup add 20", ok)
+questLog = {}
+addon.QuestLog.NoteLogEvent()
+check("empty flash NoteLogEvent is numeric/ready", addon.QuestLog.IsReady() == true)
+check("empty flash is not stable", addon.QuestLog.IsStable() == false)
+changed = addon.Destinations.RefreshQuestStops()
+check("empty flash keeps saved stops", addon.Destinations.Count() == 2, stopIds())
+check("empty flash CanDropMissing is false for unseen", addon.QuestLog.CanDropMissing(10) == false and addon.QuestLog.CanDropMissing(20) == false)
+
+-- First populated/ready snapshot still must not wipe archived quests that
+-- have never been seen in this session (log may still be filling).
+questLog = { { questID = 10, title = "A", isHeader = false, ready = true } }
+addon.QuestLog.NoteLogEvent()
+changed = addon.Destinations.RefreshQuestStops()
+check("first populated snapshot keeps unseen saved stop", addon.Destinations.Count() == 2 and stopIds() == "10,20", stopIds())
+check("quest 10 remembered, 20 not yet", addon.QuestLog.WasSeenThisSession(10) == true and addon.QuestLog.WasSeenThisSession(20) == false)
+
+-- A quest seen in a ready snapshot this session, then gone, is removed
+-- immediately (no need to wait for settle).
+questLog = {
+    { questID = 10, title = "A", isHeader = false, ready = true },
+    { questID = 20, title = "B", isHeader = false, ready = false },
+}
+official[20] = { 1454, 0.3, 0.4 }
+addon.QuestLog.NoteLogEvent()
+addon.Destinations.RefreshQuestStops()
+check("both quests seen this session", addon.QuestLog.WasSeenThisSession(10) and addon.QuestLog.WasSeenThisSession(20))
+questLog = { { questID = 10, title = "A", isHeader = false, ready = true } }
+official[20] = nil
+persistNotifies = 0
+changed = addon.Destinations.RefreshQuestStops()
+check("seen-then-gone quest stop is removed", changed == true and stopIds() == "10", stopIds())
+check("seen-then-gone removal persists", persistNotifies == 1, persistNotifies)
+
+-- Offline completion: a saved stop never seen this session is cleaned
+-- only after the log is marked stable.
+resetStops()
+questLog = {
+    { questID = 10, title = "A", isHeader = false, ready = true },
+    { questID = 30, title = "C", isHeader = false, ready = true },
+}
+official[10] = { 1453, 0.1, 0.2 }
+official[30] = { 1413, 0.2, 0.3 }
+ok = addon.Destinations.AddQuestID(10)
+ok = addon.Destinations.AddQuestID(30) and ok
+check("offline-cleanup setup", ok and addon.Destinations.Count() == 2, stopIds())
+-- Login: empty flash, then only quest 10 is present (30 was completed offline).
+questLog = {}
+addon.QuestLog.NoteLogEvent()
+addon.Destinations.RefreshQuestStops()
+questLog = { { questID = 10, title = "A", isHeader = false, ready = true } }
+addon.QuestLog.NoteLogEvent()
+addon.Destinations.RefreshQuestStops()
+check("before settle, offline-completed stop is kept", stopIds() == "10,30", stopIds())
+addon.QuestLog.MarkStable()
+check("MarkStable flips IsStable", addon.QuestLog.IsStable() == true)
+persistNotifies = 0
+changed = addon.Destinations.RefreshQuestStops()
+check("after settle, never-seen stop is removed", changed == true and stopIds() == "10", stopIds())
+check("settle cleanup persists", persistNotifies == 1, persistNotifies)
+
+-- MarkStable before any numeric event must not enable deletion.
+resetStops()
+questLog = { { questID = 10, title = "A", isHeader = false, ready = true } }
+ok = addon.Destinations.AddQuestID(10)
+questLog = {}
+addon.QuestLog.MarkStable()
+check("MarkStable without an event is not stable", addon.QuestLog.IsStable() == false)
+changed = addon.Destinations.RefreshQuestStops()
+check("no event + MarkStable does not delete", addon.Destinations.Count() == 1, stopIds())
 
 -- ----- 7. NormalizeStored migration of alias-only saved data -----
 _G.WayorderDB = {

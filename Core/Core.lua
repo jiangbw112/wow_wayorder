@@ -504,8 +504,21 @@ end
 -- refresh and at most one replan. C_Timer.After(0) runs next frame in-game;
 -- ScheduleOnce falls back to a frame OnUpdate or an immediate run in tests.
 local questRefreshToken = {}
+-- After login the log may flash 0 entries then fill across several events.
+-- Unseen saved stops are only cleaned once updates have been quiet for this
+-- long (trailing debounce). Seen-then-gone stops are dropped immediately.
+local QUEST_LOG_SETTLE_DELAY = 1.5
+local questSettleToken = {}
 
 local function FlushQuestLogRefresh()
+    local changed = addon.Destinations.RefreshQuestStops()
+    MaybeReplan(changed)
+end
+
+local function OnQuestLogSettled()
+    if addon.QuestLog and addon.QuestLog.MarkStable then
+        addon.QuestLog.MarkStable()
+    end
     local changed = addon.Destinations.RefreshQuestStops()
     MaybeReplan(changed)
 end
@@ -517,6 +530,12 @@ local function ScheduleQuestLogRefresh()
         addon.QuestLog.Invalidate()
     end
     Util.ScheduleOnce(questRefreshToken, 0, FlushQuestLogRefresh)
+    -- Keep postponing settle until the post-login log goes quiet. Once
+    -- stable, later events do not need another delayed unseen-cleanup.
+    if Util.Debounce and addon.QuestLog and addon.QuestLog.IsStable
+        and not addon.QuestLog.IsStable() then
+        Util.Debounce(questSettleToken, QUEST_LOG_SETTLE_DELAY, OnQuestLogSettled)
+    end
 end
 
 local function BindQuestieLifecycle()
@@ -542,6 +561,7 @@ SlashCmdList.WAYORDER = OnSlash
 
 local events = CreateFrame("Frame")
 questRefreshToken.frame = events
+questSettleToken.frame = events
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("QUEST_LOG_UPDATE")

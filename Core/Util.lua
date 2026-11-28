@@ -284,6 +284,50 @@ function Util.ScheduleOnce(token, delay, fn)
     run()
 end
 
+-- Trailing debounce: each call postpones fn until `delay` seconds after
+-- the latest call (unlike ScheduleOnce, which ignores repeats).
+-- Without C_Timer, a delay > 0 is not fired automatically so we never
+-- wipe stops just because a timer API is missing. Tests call the
+-- function under test (e.g. MarkStable) directly.
+function Util.Debounce(token, delay, fn)
+    if type(token) ~= "table" or type(fn) ~= "function" then
+        return
+    end
+    token.generation = (token.generation or 0) + 1
+    local gen = token.generation
+    local function run()
+        if token.generation ~= gen then
+            return
+        end
+        fn()
+    end
+    delay = delay or 0
+    if C_Timer and C_Timer.After then
+        C_Timer.After(delay, run)
+        return
+    end
+    local frame = token.frame
+    if delay > 0 and frame and frame.SetScript and GetTime then
+        local start = GetTime()
+        if type(start) == "number" then
+            frame:SetScript("OnUpdate", function(self)
+                if token.generation ~= gen then
+                    return
+                end
+                local now = GetTime()
+                if type(now) == "number" and now - start >= delay then
+                    self:SetScript("OnUpdate", nil)
+                    run()
+                end
+            end)
+            return
+        end
+    end
+    if delay <= 0 then
+        run()
+    end
+end
+
 function Util.Register(eventName, fn)
     addon.callbacks[eventName] = addon.callbacks[eventName] or {}
     table.insert(addon.callbacks[eventName], fn)

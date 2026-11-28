@@ -222,7 +222,7 @@ end
 
 function Destinations.RefreshQuestStops()
     local changed = false
-    local logReady = addon.QuestLog and addon.QuestLog.IsReady and addon.QuestLog.IsReady()
+    local canDrop = addon.QuestLog and addon.QuestLog.CanDropMissing
     local byId = nil
     if addon.QuestLog then
         if addon.QuestLog.Invalidate then
@@ -273,13 +273,15 @@ function Destinations.RefreshQuestStops()
                     changed = true
                 end
                 i = i + 1
-            elseif logReady then
-                -- Quest completed or abandoned after a confirmed log snapshot.
+            elseif canDrop and canDrop(questId) then
+                -- Seen this session and now gone, or never seen and the log
+                -- has settled after login. An empty login flash must not
+                -- reach here for unseen saved stops.
                 table.remove(stops, i)
                 AdjustFocusAfterRemove(i)
                 changed = true
             else
-                -- Log not ready (offline, login, or API still nil): keep the stop.
+                -- Unready, first ready snapshot, or empty flash: keep it.
                 i = i + 1
             end
         else
