@@ -6,6 +6,20 @@ local Util = addon.Util
 
 local enabled = true
 
+-- Chat hint: tell the player to open the flight master's taxi map so
+-- opened flight points can be recorded. At most once per login/load.
+local taxiDiscoveryHintPrinted = false
+
+local function PrintTaxiDiscoveryHint()
+    if taxiDiscoveryHintPrinted then
+        return
+    end
+    taxiDiscoveryHintPrinted = true
+    if L and L.TAXI_DISCOVERY_HINT then
+        Util.Print(L.TAXI_DISCOVERY_HINT)
+    end
+end
+
 function addon.GetEnabled()
     return enabled
 end
@@ -554,6 +568,11 @@ events:SetScript("OnEvent", function(self, event, arg1)
         enabled = not not WayorderDB.enabled
         addon.Destinations.Restore()
         BindQuestieLifecycle()
+        -- Mid-session load or /reload may already be logged in here.
+        -- The once-flag prevents a second print if PLAYER_LOGIN also fires.
+        if IsLoggedIn and IsLoggedIn() then
+            PrintTaxiDiscoveryHint()
+        end
     elseif event == "PLAYER_LOGIN" then
         addon.Destinations.RefreshQuestStops()
         BindQuestieLifecycle()
@@ -561,6 +580,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
             addon.UI.Init()
         end
         Util.Print(string.format(L.LOADED, addon.Version))
+        PrintTaxiDiscoveryHint()
     elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "WAYPOINT_UPDATE" then
         local changed = addon.Destinations.RefreshQuestStops()
         MaybeReplan(changed)
