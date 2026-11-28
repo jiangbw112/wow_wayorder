@@ -8,15 +8,31 @@
 
 ## 安装方法
 
-1. 在战网桌面应用中选中「魔兽世界：无限」，打开旁边的设置，选择「在资源管理器中显示」（或等价项），进入游戏目录。
+本仓库根目录就是插件（`Wayorder.toc` 在仓库根下）。只用于《魔兽世界：无限》，不要装到正式服（`_retail_`）或经典旧世（`_classic_*`）。
+
+### 1. 获取文件
+
+- 在本仓库页面点击 **Code → Download ZIP** 并解压；或执行 `git clone https://github.com/jiangbw112/wow_wayorder.git`。
+- 把解压或克隆得到的文件夹改名为 `Wayorder`。GitHub 下载的 ZIP 通常叫 `wow_wayorder-main`，必须改名，并与其中的 `Wayorder.toc` 同名。
+
+### 2. 放到游戏目录
+
+1. 打开暴雪战网桌面应用，选中「魔兽世界：无限」，点旁边的设置，选择「在资源管理器中显示」（或等价项），进入游戏目录。
 2. 把整个 `Wayorder` 文件夹放到：
 
    `World of Warcraft\_forever_\Interface\AddOns\Wayorder\`
 
-   目录名必须是 `Wayorder`，并与 `Wayorder.toc` 同名。不要放到 `_retail_` 或 `_classic_*`。
 3. 若还没有 `Interface\AddOns`，请先创建这两层文件夹。
-4. **改 TOC 或新增文件后需要完全重启客户端**；只改已有 `.lua` 时可用 `/reload`。
-5. 在角色选择或游戏内的插件列表中启用 Wayorder（中文标题：**航线**）。
+4. 确认最终路径是 `AddOns\Wayorder\Wayorder.toc`，中间不要多套一层文件夹（例如不要出现 `AddOns\Wayorder\wow_wayorder-main\Wayorder.toc`）。
+5. 游戏加载只需要 `Wayorder.toc` 以及它列出的插件文件。`data\`、`.git\` 和测试脚本不必拷进插件文件夹；拷进去也不会被加载。
+
+### 3. 启用
+
+1. **首次安装、更改 `.toc` 或新增文件后，需要完全退出再进游戏**。只改已有 `.lua` 时，在游戏里输入 `/reload` 即可。
+2. 在角色选择或游戏内的插件列表中启用 Wayorder（中文标题：**航线**）。
+3. 进入游戏后，打开世界地图，点右上角「航线 停靠点」，或点小地图旁的「航线」按钮。也可以输入 `/wayorder`。
+
+可选：若已安装 Questie 和 QuestieDB，官方路点缺失时会向它们查询任务坐标；未安装时插件仍可使用，只是部分任务可能显示「缺坐标」。
 
 本插件 TOC 为 `Interface: 16001`，并声明 `AllowLoadGameType: forever`、`ExcludeLoadGameType: standard, classic`。
 
