@@ -262,16 +262,33 @@ Detours (Phase 1 incremental; does not change 0.1 main fields):
 Land fallback and sea crossings (Phase 1 incremental; does not change
 0.1 main fields or bump the major version):
   Origin and every checked stop that has coordinates must be joinable
-  on land when they are on the same continent (or a continent is
-  unknown -- do not treat that as a confirmed ocean crossing). Same-map
-  pairs with coordinates get a direct walk or ride edge and must not
-  depend on a static flight point to become connected. Ground mode
-  follows the existing level rule (walk below 40, ride at 40+).
-  Cross-zone land legs are a coarse fallback: confidence is
-  provisional, estSeconds stays nil (do not invent travel seconds),
-  internal cost is several default-zone widths at ground speed, and a
-  warning says this is not a terrain mesh and the player may need to
-  pathfind. Do not invent coordinates or a road network.
+  on land when they are on the same continent. Same-map pairs with
+  coordinates get a direct walk or ride edge and must not depend on a
+  static flight point to become connected. Ground mode follows the
+  existing level rule (walk below 40, ride at 40+).
+
+  Planning is staged so land fallback is a last resort and cannot
+  crowd out official transport. Phase 1 is the official graph only:
+  flight / boat / zeppelin / portal / tram, plus same-map walk/ride
+  (including a short hop to a local flight master). If that tour is
+  still disconnected, phase 2 adds cheaper feeder edges from virtuals
+  to same-continent transit nodes that already have verified
+  coordinates (so "walk to a flight point, then fly" stays cheaper
+  than "ride straight to the destination"). Only if the tour is still
+  disconnected does phase 3 add a direct same-continent land fallback
+  between virtuals (internal cost of several default-zone widths at
+  ground speed). Feeder edges use a lower internal cost (one default
+  zone width). Cross-zone land legs are provisional, estSeconds stays
+  nil, and a warning says this is not a terrain mesh. Do not invent
+  coordinates or a road network.
+
+  Continent comes first from the transport pack's zone / zoneCN
+  (e.g. 灰谷 / Ashenvale = kalimdor), not only from C_Map parent map
+  names. If a continent is still unknown, do not add a cross-ocean
+  land ride; resolve the zone name against the pack, then use port
+  connections. Eastern Kingdoms to Ashenvale must go to a verified
+  port and take a boat (or recorded zeppelin/portal), never a single
+  ride across the sea.
 
   Crossing the sea is not a failure reason. If the player is inland,
   plan walk/ride to a known dock or boat/zeppelin endpoint that already

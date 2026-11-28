@@ -30,6 +30,10 @@ local DETOUR_COST_RATIO = 0.20
 -- Kept above a typical untimed flight hop so discovered flights stay preferred
 -- on the fastest profile.
 local CROSS_ZONE_WALK_ZONES = 3
+-- Cheaper than a last-resort direct ride: used only to reach a same-continent
+-- transit node (flight/dock/portal) when the official graph is still disconnected.
+-- Feeder + an untimed flight hop must stay cheaper than a direct cross-zone ride.
+local TRANSIT_FEEDER_ZONES = 1
 
 local mapInfoOverride = {}
 local zoneToMapId = {}
@@ -159,6 +163,41 @@ local function lower(s)
     return string.lower(s)
 end
 
+-- Continent from the transport pack's zone / zoneCN, not from C_Map parent names.
+local packContinentByZone = nil
+
+local function IndexPackContinents()
+    if packContinentByZone then
+        return packContinentByZone
+    end
+    packContinentByZone = {}
+    local pack = Data()
+    if not pack or not pack.nodes then
+        return packContinentByZone
+    end
+    local i
+    for i = 1, #pack.nodes do
+        local n = pack.nodes[i]
+        if n.continent then
+            local names = { n.zone, n.zoneCN }
+            local k
+            for k = 1, #names do
+                if names[k] and names[k] ~= "" then
+                    packContinentByZone[lower(names[k])] = n.continent
+                end
+            end
+        end
+    end
+    return packContinentByZone
+end
+
+local function ContinentFromPackName(name)
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    return IndexPackContinents()[lower(name)]
+end
+
 local function confRank(c)
     if c == "official" then
         return 1
@@ -261,6 +300,14 @@ function Planner.ResolveMap(mapId)
             end
             pid = p.parentMapID
         end
+    end
+    -- Prefer the static pack's zone/zoneCN -> continent (e.g. 灰谷 / Ashenvale
+    -- is kalimdor). Do not rely only on C_Map parent map names.
+    local packC = ContinentFromPackName(info.zone)
+        or ContinentFromPackName(info.zoneCN)
+        or ContinentFromPackName(info.name)
+    if packC then
+        info.continent = packC
     end
     return info
 end
@@ -1244,7 +1291,20 @@ end
 
 local function ContinentOfMap(mapId)
     local info = Planner.ResolveMap(mapId)
-    return info and info.continent or nil
+    if not info then
+        return nil
+    end
+    local packC = ContinentFromPackName(info.zone)
+        or ContinentFromPackName(info.zoneCN)
+        or ContinentFromPackName(info.name)
+    if packC then
+        return packC
+    end
+    return info.continent
+end
+
+function Planner.ContinentOfMap(mapId)
+    return ContinentOfMap(mapId)
 end
 
 local function ResolveNodeMapId(node)
@@ -1290,7 +1350,7 @@ local function PathExists(graph, src, dest)
     return dist[dest] ~= nil
 end
 
-local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBlocked)
+local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBlocked, zones)
     local speed, mode = GroundSpeed(level)
     local warnings = {}
     local labelTo = toPlace.label or "目的地"
@@ -1302,9 +1362,6 @@ local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBloc
     end
     AppendWarn(warnings, "untimed", "这段跨区步行/骑乘没有可用计时，不虚构旅行秒数。")
     AppendWarn(warnings, "low_confidence", "这是粗略陆上保底，不是地形级路网，可能需要自行寻路。")
-    if kind == "unknown_continent" then
-        AppendWarn(warnings, "low_confidence", "未能确认两端是否同一大陆，先给出陆上保底，请以游戏内为准。")
-    end
     if hostileBlocked then
         AppendWarn(warnings, "danger_zone", "常规交通被敌对区域硬限制挡住，已改为陆上保底，请自行判断风险。")
     end
@@ -1319,81 +1376,116 @@ local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBloc
         requiresDiscovered = false,
         oneWay = false,
         warnings = warnings,
-        _weight = (DEFAULT_ZONE_YARDS * CROSS_ZONE_WALK_ZONES) / speed,
+        _weight = (DEFAULT_ZONE_YARDS * (zones or CROSS_ZONE_WALK_ZONES)) / speed,
         _walkFallback = true,
         _fallbackKind = kind,
     }
 end
 
--- Land edges among virtual points, and from those points to same-continent
--- static nodes that already have coordinates (so an inland player can walk or
--- ride to a known dock and then take a recorded boat). Never invents places.
-local function AddLandFallbacks(graph, newVirts, allVirts, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
+local function IsTransitNode(node)
+    return node and (node.kind == "flight" or node.kind == "dock" or node.kind == "portal")
+end
+
+local function VirtHostile(virt, allVirts, hostilePair)
+    if not hostilePair or not virt then
+        return false
+    end
+    local i
+    for i = 1, #(allVirts or {}) do
+        if allVirts[i].id ~= virt.id and hostilePair(virt.id, allVirts[i].id) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Phase 1: same-map direct walk/ride among virtuals (includes a short
+-- hop to a local flight master on the same map). Never a last-resort edge.
+local function AddSameMapVirtualWalks(graph, newVirts, allVirts, level)
     if not newVirts or #newVirts == 0 then
         return
     end
     allVirts = allVirts or newVirts
-    local function addPair(a, b, kind, hostileBlocked)
-        if kind == "different_continent" or not kind then
-            return
-        end
-        if not HasCoords(a.place) or not HasCoords(b.place) then
-            return
-        end
-        local e1, e2
-        if kind == "same_map" then
-            local resolved = Planner.ResolveMap(a.place.mapId) or Planner.ResolveMap(b.place.mapId)
-            e1 = MakeWalkEdge(a.place, b.place, resolved, level)
-            e2 = MakeWalkEdge(b.place, a.place, resolved, level)
-        else
-            e1 = MakeLandFallbackEdge(a.place, b.place, kind, level, hostileBlocked)
-            e2 = MakeLandFallbackEdge(b.place, a.place, kind, level, hostileBlocked)
-        end
-        AddEdge(graph, a.id, b.id, e1)
-        AddEdge(graph, b.id, a.id, e2)
-    end
-    local i, j
-    -- Direct land among virtuals: same-map always, same/unknown continent as fallback.
+    local i, j, k
     for i = 1, #newVirts do
         for j = 1, #allVirts do
             local a, b = newVirts[i], allVirts[j]
-            if a.id ~= b.id then
+            if a.id ~= b.id and HasCoords(a.place) and HasCoords(b.place)
+                and a.place.mapId ~= nil and a.place.mapId == b.place.mapId then
                 local already = false
-                local k
                 for k = 1, i - 1 do
                     if newVirts[k].id == b.id then
-                        -- Pair was added when b was in newVirts earlier this call,
-                        -- or will be added from the other side only once via i<j
+                        already = true
+                    end
+                end
+                if not already then
+                    local resolved = Planner.ResolveMap(a.place.mapId)
+                    AddEdge(graph, a.id, b.id, MakeWalkEdge(a.place, b.place, resolved, level))
+                    AddEdge(graph, b.id, a.id, MakeWalkEdge(b.place, a.place, resolved, level))
+                end
+            end
+        end
+    end
+end
+
+-- Phase 2: connect virtuals to same-continent transit nodes that already
+-- have coordinates, so an inland player can reach a flight point or dock.
+-- Cheaper than a direct cross-zone ride to the destination.
+local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
+    if not newVirts or #newVirts == 0 then
+        return
+    end
+    allVirts = allVirts or newVirts
+    local i, ni
+    for i = 1, #newVirts do
+        local virt = newVirts[i]
+        local vCont = ContinentOfMap(virt.place.mapId)
+        if vCont and HasCoords(virt.place) then
+            local hostile = VirtHostile(virt, allVirts, hostilePair)
+            for ni = 1, #(pack.nodes or {}) do
+                local n = pack.nodes[ni]
+                if IsTransitNode(n) and NodeUsable(n, request, playerFaction, exceptionIds)
+                    and HasCoords(n) and not NodeOnPlaceMap(n, virt.place)
+                    and n.continent == vCont then
+                    local nMap = ResolveNodeMapId(n)
+                    local nPlace = PlaceFromNode(n, nMap)
+                    nPlace.label = n.nameCN or n.name or nPlace.label
+                    local e1 = MakeLandFallbackEdge(virt.place, nPlace, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
+                    local e2 = MakeLandFallbackEdge(nPlace, virt.place, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
+                    ApplyHostileWeight(e1, n, playerFaction, profile, request)
+                    AddEdge(graph, virt.id, n.id, e1)
+                    AddEdge(graph, n.id, virt.id, e2)
+                end
+            end
+        end
+    end
+end
+
+-- Phase 3 last resort: direct same-continent land between virtuals.
+-- Never used for unknown or different continents (no cross-ocean riding).
+local function AddDirectLandFallbacks(graph, newVirts, allVirts, level, hostilePair)
+    if not newVirts or #newVirts == 0 then
+        return
+    end
+    allVirts = allVirts or newVirts
+    local i, j, k
+    for i = 1, #newVirts do
+        for j = 1, #allVirts do
+            local a, b = newVirts[i], allVirts[j]
+            if a.id ~= b.id and HasCoords(a.place) and HasCoords(b.place) then
+                local already = false
+                for k = 1, i - 1 do
+                    if newVirts[k].id == b.id then
                         already = true
                     end
                 end
                 if not already then
                     local kind = LandReach(ContinentOfMap(a.place.mapId), a.place.mapId, ContinentOfMap(b.place.mapId), b.place.mapId)
-                    local hostile = hostilePair and hostilePair(a.id, b.id) or false
-                    addPair(a, b, kind, hostile)
-                end
-            end
-        end
-    end
-    -- Virtuals to same-continent (or unknown) static nodes with verified coords.
-    local ni
-    for i = 1, #newVirts do
-        local virt = newVirts[i]
-        local vCont = ContinentOfMap(virt.place.mapId)
-        for ni = 1, #(pack.nodes or {}) do
-            local n = pack.nodes[ni]
-            if NodeUsable(n, request, playerFaction, exceptionIds) and HasCoords(n) and not NodeOnPlaceMap(n, virt.place) then
-                local nMap = ResolveNodeMapId(n)
-                local kind = LandReach(vCont, virt.place.mapId, n.continent, nMap)
-                if kind == "same_continent" or kind == "unknown_continent" then
-                    local nPlace = PlaceFromNode(n, nMap)
-                    nPlace.label = n.nameCN or n.name or nPlace.label
-                    local hostile = false
-                    local e1 = MakeLandFallbackEdge(virt.place, nPlace, kind, level, hostile)
-                    local e2 = MakeLandFallbackEdge(nPlace, virt.place, kind, level, hostile)
-                    ApplyHostileWeight(e1, n, playerFaction, profile, request)
-                    AddEdge(graph, virt.id, n.id, e1)
-                    AddEdge(graph, n.id, virt.id, e2)
+                    if kind == "same_continent" then
+                        local hostile = hostilePair and hostilePair(a.id, b.id) or false
+                        AddEdge(graph, a.id, b.id, MakeLandFallbackEdge(a.place, b.place, kind, level, hostile, CROSS_ZONE_WALK_ZONES))
+                        AddEdge(graph, b.id, a.id, MakeLandFallbackEdge(b.place, a.place, kind, level, hostile, CROSS_ZONE_WALK_ZONES))
+                    end
                 end
             end
         end
@@ -1861,6 +1953,57 @@ local function SolveTour(graph, originKey, stopIds, n)
     return tour
 end
 
+local function TryTour(graph, originKey, stopIds, n)
+    if not graph or not originKey or not (graph.adj[originKey] and #graph.adj[originKey] > 0) then
+        return nil
+    end
+    return SolveTour(graph, originKey, stopIds, n)
+end
+
+-- Official transport first; only add feeders, then direct land, then
+-- provisional sea if the tour is still disconnected.
+local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already)
+    already = already or { feeders = false, direct = false, sea = false }
+    local tour = TryTour(graph, originKey, stopIds, n)
+    if tour then
+        return tour, already
+    end
+    if not already.feeders then
+        AddTransitFeeders(graph, newVirts or virtPlaces, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
+        already.feeders = true
+        tour = TryTour(graph, originKey, stopIds, n)
+        if tour then
+            return tour, already
+        end
+    elseif newVirts then
+        AddTransitFeeders(graph, newVirts, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
+        tour = TryTour(graph, originKey, stopIds, n)
+        if tour then
+            return tour, already
+        end
+    end
+    if not already.direct then
+        AddDirectLandFallbacks(graph, newVirts or virtPlaces, virtPlaces, level, hostilePair)
+        already.direct = true
+        tour = TryTour(graph, originKey, stopIds, n)
+        if tour then
+            return tour, already
+        end
+    elseif newVirts then
+        AddDirectLandFallbacks(graph, newVirts, virtPlaces, level, hostilePair)
+        tour = TryTour(graph, originKey, stopIds, n)
+        if tour then
+            return tour, already
+        end
+    end
+    if not already.sea then
+        AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
+        already.sea = true
+        tour = TryTour(graph, originKey, stopIds, n)
+    end
+    return tour, already
+end
+
 local function PointMapId(index, order, origin, stopById)
     if index == 0 then
         return origin and origin.mapId
@@ -2150,6 +2293,7 @@ local function PlanOnce(request, profile)
     end
 
     FillStaticEdges(graph, request, profile, pack, byId, exceptionIds, discovery, mapOfNode)
+    AddSameMapVirtualWalks(graph, virtPlaces, virtPlaces, level)
 
     local stopIds = {}
     for si = 1, n do
@@ -2213,19 +2357,11 @@ local function PlanOnce(request, profile)
         return relaxedReach[idA] and relaxedReach[idA][idB] and true or false
     end
 
-    AddLandFallbacks(graph, virtPlaces, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
-    AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
+    local already = { feeders = false, direct = false, sea = false }
+    local without
+    without, already = AugmentUntilRoutable(graph, virtPlaces, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already)
 
     local hearth = EvaluateHearth(request, byId, byZone)
-    local function originLinked()
-        return graph.adj[originKey] and #graph.adj[originKey] > 0
-    end
-
-    local without = nil
-    if originLinked() then
-        without = SolveTour(graph, originKey, stopIds, n)
-    end
-
     local with = nil
     if hearth.usable then
         local bindResolved = Planner.ResolveMap(hearth.place.mapId)
@@ -2235,11 +2371,8 @@ local function PlanOnce(request, profile)
         AddEdge(graph, originKey, "hearthbind", edge)
         local hearthVirt = { { id = "hearthbind", place = hearth.place } }
         virtPlaces[#virtPlaces + 1] = hearthVirt[1]
-        AddLandFallbacks(graph, hearthVirt, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, nil)
-        AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
-        if originLinked() then
-            with = SolveTour(graph, originKey, stopIds, n)
-        end
+        AddSameMapVirtualWalks(graph, hearthVirt, virtPlaces, level)
+        with, already = AugmentUntilRoutable(graph, virtPlaces, hearthVirt, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, nil, already)
     end
 
     if not without and not with then
