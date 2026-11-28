@@ -63,11 +63,11 @@ local function PrintQuestList(includeProgress)
         end
         return
     end
-    Util.Print(includeProgress and "任务日志（待交优先显示在日志顺序中）：" or "待交任务：")
+    Util.Print(includeProgress and L.QUEST_LIST_ALL or L.QUEST_LIST_TURNINS)
     local i
     for i = 1, #list do
         local e = list[i]
-        local flag = e.isTurnIn and "待交" or "进行中"
+        local flag = e.isTurnIn and L.QUEST_FLAG_TURNIN or L.QUEST_FLAG_PROGRESS
         local coord
         if e.hasOfficialCoords then
             coord = string.format("路点 地图%d (%.2f, %.2f)", e.uiMapID, e.x, e.y)
@@ -76,7 +76,7 @@ local function PrintQuestList(includeProgress)
         end
         Util.Print(string.format("  %d. [%d] %s（%s，%s）", i, e.questID, e.title, flag, coord))
     end
-    Util.Print("添加：/wayorder add <序号或任务ID>")
+    Util.Print(L.QUEST_LIST_ADD_HINT)
 end
 
 local function PrintStops()
@@ -252,7 +252,6 @@ local function DumpIds()
     end
     Util.Print("player.ruleSet 当前默认 \"normal\"，待确认官方规则集返回值。")
     if C_GameRules and C_GameRules.IsGameRuleActive and Enum and Enum.GameRule then
-        local names = { "Pvp", "PvP", "Hardcore", "Warmode" }
         -- Only print names that actually exist on Enum.GameRule; do not invent IDs.
         local key, id
         if type(Enum.GameRule) == "table" then
@@ -501,6 +500,25 @@ local function MaybeReplan(changed)
     end
 end
 
+-- Burst QUEST_LOG_UPDATE / QUEST_WATCH_UPDATE / WAYPOINT_UPDATE into one
+-- refresh and at most one replan. C_Timer.After(0) runs next frame in-game;
+-- ScheduleOnce falls back to a frame OnUpdate or an immediate run in tests.
+local questRefreshToken = {}
+
+local function FlushQuestLogRefresh()
+    local changed = addon.Destinations.RefreshQuestStops()
+    MaybeReplan(changed)
+end
+
+local function ScheduleQuestLogRefresh()
+    if addon.QuestLog and addon.QuestLog.NoteLogEvent then
+        addon.QuestLog.NoteLogEvent()
+    elseif addon.QuestLog and addon.QuestLog.Invalidate then
+        addon.QuestLog.Invalidate()
+    end
+    Util.ScheduleOnce(questRefreshToken, 0, FlushQuestLogRefresh)
+end
+
 local function BindQuestieLifecycle()
     if not addon.QuestieCoords then
         return
@@ -523,6 +541,7 @@ SLASH_WAYORDER1 = "/wayorder"
 SlashCmdList.WAYORDER = OnSlash
 
 local events = CreateFrame("Frame")
+questRefreshToken.frame = events
 events:RegisterEvent("ADDON_LOADED")
 events:RegisterEvent("PLAYER_LOGIN")
 events:RegisterEvent("QUEST_LOG_UPDATE")
@@ -570,8 +589,7 @@ events:SetScript("OnEvent", function(self, event, arg1)
         Util.Print(string.format(L.LOADED, addon.Version))
         PrintTaxiDiscoveryHint()
     elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "WAYPOINT_UPDATE" then
-        local changed = addon.Destinations.RefreshQuestStops()
-        MaybeReplan(changed)
+        ScheduleQuestLogRefresh()
     elseif event == "USER_WAYPOINT_UPDATED" then
         addon.Waypoints.OnUserWaypointUpdated()
         Util.Notify("DISPLAY_UPDATED")

@@ -9,7 +9,12 @@ local addonName, addon = ...
 addon.UI = addon.UI or {}
 local UI = addon.UI
 
-local STATUS_LABEL = { visited = "已过", current = "当前", pending = "未到" }
+local L = addon.L or {}
+local STATUS_LABEL = {
+    visited = L.PROGRESS_VISITED or "已过",
+    current = L.PROGRESS_CURRENT or "当前",
+    pending = L.PROGRESS_PENDING or "未到",
+}
 
 local function StopLookup(destinations)
     local byId = {}
@@ -38,7 +43,7 @@ local function EnrichStops(derived, destinations, visitOrder)
     local src = derived or {}
     if #src == 0 and visitOrder then
         for i = 1, #visitOrder do
-            src[i] = { id = visitOrder[i], status = "pending", statusLabel = "未到", visitIndex = i }
+            src[i] = { id = visitOrder[i], status = "pending", statusLabel = STATUS_LABEL.pending, visitIndex = i }
         end
     end
     for i = 1, #src do
@@ -47,7 +52,7 @@ local function EnrichStops(derived, destinations, visitOrder)
         out[i] = {
             id = d.id,
             status = d.status or "pending",
-            statusLabel = d.statusLabel or STATUS_LABEL[d.status or "pending"] or "未到",
+            statusLabel = d.statusLabel or STATUS_LABEL[d.status or "pending"] or STATUS_LABEL.pending,
             visitIndex = d.visitIndex or i,
             source = meta.source,
             questId = meta.questId,

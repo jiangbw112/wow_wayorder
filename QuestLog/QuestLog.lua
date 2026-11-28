@@ -9,6 +9,18 @@ addon.QuestLog = QuestLog
 
 local lastList = {}
 
+-- Optional snapshot used by RefreshQuestStops so Find/Enumerate do not
+-- rescan the whole log once per stop. Capture() builds it; Invalidate()
+-- drops it. Without a snapshot, Enumerate/Find always scan fresh so
+-- offline tests that mutate the stub log between calls stay correct.
+local snapList = nil
+local snapById = nil
+
+-- Becomes true only after a quest-log event where GetNumQuestLogEntries
+-- returned a number. Offline clients and the login window stay "not ready"
+-- so missing entries are not treated as abandoned/completed quests.
+local logSeen = false
+
 local function TitleFor(questID, info)
     if info and info.title and info.title ~= "" then
         return info.title
@@ -49,7 +61,7 @@ function QuestLog.GetOfficialWaypoint(questID)
     return nil, nil, nil, addon.REASON_NO_OFFICIAL_WAYPOINT
 end
 
-function QuestLog.Enumerate()
+local function EnumerateFresh()
     local entries = {}
     if not C_QuestLog or not C_QuestLog.GetNumQuestLogEntries or not C_QuestLog.GetInfo then
         return entries
@@ -95,6 +107,54 @@ function QuestLog.Enumerate()
     return entries
 end
 
+local function IndexEntries(entries)
+    local byId = {}
+    local i
+    for i = 1, #entries do
+        local questID = entries[i].questID
+        if questID then
+            byId[questID] = entries[i]
+        end
+    end
+    return byId
+end
+
+function QuestLog.Invalidate()
+    snapList = nil
+    snapById = nil
+end
+
+-- Call when QUEST_LOG_UPDATE / QUEST_WATCH_UPDATE / WAYPOINT_UPDATE fire.
+-- Marks the log ready only when the official entry count is a number.
+function QuestLog.NoteLogEvent()
+    QuestLog.Invalidate()
+    if C_QuestLog and C_QuestLog.GetNumQuestLogEntries then
+        local num = C_QuestLog.GetNumQuestLogEntries()
+        if type(num) == "number" then
+            logSeen = true
+        end
+    end
+end
+
+function QuestLog.IsReady()
+    return logSeen
+end
+
+-- Build a questID-indexed snapshot for a refresh batch. Invalidated by
+-- Invalidate() / NoteLogEvent(), or replaced by another Capture().
+function QuestLog.Capture()
+    snapList = EnumerateFresh()
+    snapById = IndexEntries(snapList)
+    return snapList, snapById
+end
+
+function QuestLog.Enumerate()
+    if snapList then
+        return snapList
+    end
+    return EnumerateFresh()
+end
+
 function QuestLog.GetTurnIns()
     local all = QuestLog.Enumerate()
     local out = {}
@@ -108,6 +168,9 @@ function QuestLog.GetTurnIns()
 end
 
 function QuestLog.Find(questID)
+    if snapById then
+        return snapById[questID]
+    end
     local all = QuestLog.Enumerate()
     local i
     for i = 1, #all do

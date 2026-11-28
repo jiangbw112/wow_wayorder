@@ -184,19 +184,31 @@ end
 -- a hearth and remind the player to confirm.
 local HEARTHSTONE_ITEM_ID = 6948
 
+-- Bound once at load (and when tests call BindHearthCooldownAPI after
+-- stubbing globals). HearthCooldown itself does not re-probe each call.
+local getItemCooldownFn
+
+function Util.BindHearthCooldownAPI()
+    if GetItemCooldown then
+        getItemCooldownFn = GetItemCooldown
+    elseif C_Container and C_Container.GetItemCooldown then
+        getItemCooldownFn = C_Container.GetItemCooldown
+    elseif C_Item and C_Item.GetItemCooldown then
+        getItemCooldownFn = C_Item.GetItemCooldown
+    else
+        getItemCooldownFn = nil
+    end
+end
+
+Util.BindHearthCooldownAPI()
+
 function Util.HearthCooldown()
     -- Returns known, ready, remainingSeconds. All nil-safe; unknown when
     -- the official cooldown API is missing or unreadable.
-    local start, duration
-    if GetItemCooldown then
-        start, duration = GetItemCooldown(HEARTHSTONE_ITEM_ID)
-    elseif C_Container and C_Container.GetItemCooldown then
-        start, duration = C_Container.GetItemCooldown(HEARTHSTONE_ITEM_ID)
-    elseif C_Item and C_Item.GetItemCooldown then
-        start, duration = C_Item.GetItemCooldown(HEARTHSTONE_ITEM_ID)
-    else
+    if not getItemCooldownFn then
         return false, nil, nil
     end
+    local start, duration = getItemCooldownFn(HEARTHSTONE_ITEM_ID)
     if not Util.IsReadable(start) or not Util.IsReadable(duration) then
         return false, nil, nil
     end
@@ -222,10 +234,54 @@ function Util.Notify(eventName, payload)
     if not list then
         return
     end
-    local i
+    -- Snapshot so a subscriber can Register/Unregister mid-dispatch.
+    local snapshot = {}
     for i = 1, #list do
-        list[i](payload)
+        snapshot[i] = list[i]
     end
+    for i = 1, #snapshot do
+        local fn = snapshot[i]
+        if fn then
+            local ok, err = pcall(fn, payload)
+            if not ok and DEFAULT_CHAT_FRAME and DEFAULT_CHAT_FRAME.AddMessage then
+                DEFAULT_CHAT_FRAME:AddMessage("|cff6ec1ffWayorder|r callback error: " .. tostring(err))
+            end
+        end
+    end
+end
+
+-- Coalesce repeated calls into one run. Prefer C_Timer.After (0 = next frame
+-- in-game). If token.frame has SetScript, fall back to a one-shot OnUpdate.
+-- Offline tests without either run immediately; tests can stub C_Timer to
+-- assert that a burst is batched.
+function Util.ScheduleOnce(token, delay, fn)
+    if type(token) ~= "table" or type(fn) ~= "function" then
+        return
+    end
+    if token.scheduled then
+        return
+    end
+    token.scheduled = true
+    local function run()
+        if not token.scheduled then
+            return
+        end
+        token.scheduled = false
+        fn()
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(delay or 0, run)
+        return
+    end
+    local frame = token.frame
+    if frame and frame.SetScript then
+        frame:SetScript("OnUpdate", function(self)
+            self:SetScript("OnUpdate", nil)
+            run()
+        end)
+        return
+    end
+    run()
 end
 
 function Util.Register(eventName, fn)

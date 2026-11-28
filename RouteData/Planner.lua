@@ -16,6 +16,7 @@ local UNTIMED_BOARD = 45
 local UNTIMED_RANK_SPEED = 22
 local DEFAULT_SOFT_PVP = 180
 local ARRIVE_EPS = 0.04
+local ARRIVE_EPS_SQ = ARRIVE_EPS * ARRIVE_EPS
 -- Same-map "already in this town" radius (0-1 map units). Wider than ARRIVE_EPS
 -- so a player already in Booty Bay is treated as local, but Grom'gol is not.
 local LOCAL_TOWN_EPS = 0.15
@@ -84,7 +85,6 @@ function Planner.ResolveZoneMapId(name)
             return id
         end
     end
-    local id, info
     for id, info in pairs(mapInfoOverride) do
         if string.lower(info.zone or "") == key
             or string.lower(info.zoneCN or "") == key
@@ -101,7 +101,6 @@ function Planner.SetDiscoveredNodeIds(ids)
         return
     end
     discoveredNameOverride = {}
-    local i
     for i = 1, #ids do
         discoveredNameOverride[ids[i]] = true
     end
@@ -475,7 +474,7 @@ local function PlacesClose(a, b)
         return false
     end
     local dx, dy = a.x - b.x, a.y - b.y
-    return (dx * dx + dy * dy) <= (ARRIVE_EPS * ARRIVE_EPS)
+    return (dx * dx + dy * dy) <= ARRIVE_EPS_SQ
 end
 
 local function NearbyUndiscoveredFlight(place, byZone, byId, discovery)
@@ -2825,6 +2824,14 @@ function Planner.PlanBundle(request)
 end
 
 -- Display-layer helpers (not part of RouteResult).
+-- Wording is owned by Locale; fallbacks keep the same zhCN if Locale is absent
+-- (offline planner tests load this file on its own).
+local PROGRESS_STATUS_LABEL = {
+    visited = (addon.L and addon.L.PROGRESS_VISITED) or "已过",
+    current = (addon.L and addon.L.PROGRESS_CURRENT) or "当前",
+    pending = (addon.L and addon.L.PROGRESS_PENDING) or "未到",
+}
+
 function Planner.DeriveProgress(result, playerPos)
     -- Returns stops statuses and current segment index (1-based) from visitOrder + position.
     local stops = {}
@@ -2846,7 +2853,7 @@ function Planner.DeriveProgress(result, playerPos)
                     local p = last and last.to or nil
                     if p and p.mapId == playerPos.mapId and p.x and p.y then
                         local dx, dy = p.x - playerPos.x, p.y - playerPos.y
-                        if math.sqrt(dx * dx + dy * dy) <= ARRIVE_EPS then
+                        if dx * dx + dy * dy <= ARRIVE_EPS_SQ then
                             reached = true
                         end
                     end
@@ -2874,7 +2881,7 @@ function Planner.DeriveProgress(result, playerPos)
         else
             status = "pending"
         end
-        local label = ({ visited = "已过", current = "当前", pending = "未到" })[status]
+        local label = PROGRESS_STATUS_LABEL[status]
         stops[i] = { id = result.visitOrder[i], status = status, statusLabel = label, visitIndex = i }
     end
     local currentSegment = nil
