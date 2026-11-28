@@ -1,5 +1,5 @@
 -- Wayorder: player UI controller.
--- Opens the formal 航线 panel, keeps slash commands as a fallback, and
+-- Opens the formal 路书 panel, keeps slash commands as a fallback, and
 -- refreshes overlays from GetDisplayState() on DISPLAY_UPDATED.
 local addonName, addon = ...
 addon.UI = addon.UI or {}
