@@ -138,6 +138,7 @@ function UI.GetDisplayState()
             local a = bundle.alternatives[i]
             alternatives[i] = {
                 id = a.id,
+                profile = a.profile,
                 title = a.title,
                 traits = a.traits or {},
                 totalEstSeconds = a.totalEstSeconds,

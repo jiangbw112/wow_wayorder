@@ -115,6 +115,20 @@
 
 规划失败原因还包括 `NO_STOPS`、`MISSING_COORDS`、`NO_PLAYER_POSITION`、`NO_PATH`、`STOP_LIMIT_EXCEEDED`。路点模块自身仍可能返回 `CANNOT_SET_ON_MAP`、`SET_FAILED`、`NO_OFFICIAL_WAYPOINT`、`WAYPOINT_SET_SUPERTRACK_UNCONFIRMED`。
 
+### RouteBundle（第一阶段正式输出）
+
+`0.1` 的 RouteRequest / RouteResult 主字段不变。一次规划的正式输出是 `Planner.PlanBundle(request)` 返回的 RouteBundle，不再当作待对齐扩展：
+
+- `primary`：默认建议；有备选时等于 `alternatives[1].result`，否则为失败结果
+- `alternatives[]`：0–3 条真正不同的路线，不凑数。每条含 `id`（`alt1`…）、`profile`（`fastest` / `fewer_transfers` / `avoid_hostile`）、`title`、`traits[]`、`totalEstSeconds`、完整 `result`（仍是 0.1 的 RouteResult）
+- 三条档案的含义：最快（时间最可比，成功时作为默认）、少坐船或少换乘、更躲开敌对。敌对主城 / 敌对飞点 / 有守卫岗哨对所有档案都硬躲开
+- 按 `visitOrder` 与路段 mode、节点 id 去重；只留更靠前的档案。走法只有一条时只返回一条
+- 最快档案不是 `ok` 时：`primary` 为该失败结果，`alternatives` 为空，不编造后备路线
+- `needsApproximateConfirmation`：规划器本身返回 false；9–12 个停靠且玩家尚未 `/wayorder route confirm` 时，由插件适配层置 true 并先不规划
+- `selectedId` 不属于 RouteBundle 或 RouteResult。玩家用 `/wayorder pick 1|2|3` 选用后，展示层切换到该条的 `result`，不重新规划，也不移动角色
+
+`RouteData.RequestRoute` 返回 `(当前选用的 RouteResult, RouteBundle)`。完整注释见 `RouteData/Contract.lua`。
+
 ### 界面展示快照（`GetDisplayState`）
 
 - `enabled`：一键开关

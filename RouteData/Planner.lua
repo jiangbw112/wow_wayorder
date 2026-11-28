@@ -1558,6 +1558,7 @@ function Planner.PlanBundle(request)
                 seen[sig] = true
                 alts[#alts + 1] = {
                     id = "alt" .. tostring(#alts + 1),
+                    profile = specs[i].profile,
                     title = specs[i].title,
                     traits = TraitsFor(result),
                     totalEstSeconds = result.totalEstSeconds,

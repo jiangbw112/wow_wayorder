@@ -148,14 +148,72 @@ Reasons:
   HOSTILE_BLOCK       blocked by enemy capital / flight point / guarded outpost
   PLANNER_ERROR       internal error; visitOrder left empty
 
-The route team registers: Wayorder.RouteData.RegisterPlanner(fn)
-where fn(request) returns a RouteResult. The plugin must not invent visitOrder.
+Planner.Plan(request, profileName?) still returns one RouteResult, which
+is useful for tests and single-profile calls. The official Phase 1 output
+of a planning call is a RouteBundle from Planner.PlanBundle(request).
+Wayorder.RouteData.RegisterPlanner(fn) may still receive a function that
+returns one RouteResult. RouteData.RequestRoute returns
+(selected RouteResult, RouteBundle). The plugin must not invent visitOrder.
+
+------------------------------------------------------------------------
+RouteBundle (official Phase 1 multi-route output)
+------------------------------------------------------------------------
+RouteRequest and RouteResult fields above are unchanged. alternatives is
+official Phase 1 output, not a pending extension.
+
+{
+  primary = RouteResult,            -- default suggestion: alternatives[1].result
+                                    -- when any alt exists; otherwise the failure result
+  alternatives = {                  -- 0 to 3 truly distinct routes, never padded
+    {
+      id               = "alt1" | "alt2" | "alt3",  -- compacted after dedup, in keep order
+      profile          = "fastest" | "fewer_transfers" | "avoid_hostile",
+      title            = string,    -- zhCN: "最快（时间最可比）" /
+                                    -- "少坐船或少换乘" / "更躲开敌对区域"
+      traits           = { string, ... },  -- display bullets (time or untimed note,
+                                           -- modes, transfer count, exact/approx order,
+                                           -- warning kinds). Not a new RouteResult field.
+      totalEstSeconds  = number or nil,    -- copy of result.totalEstSeconds
+      result           = RouteResult,      -- full 0.1 result for this profile
+    },
+  },
+  needsApproximateConfirmation = boolean,  -- the planner returns false; the addon
+                                           -- adapter may set true and skip planning
+                                           -- when there are 9-12 stops and the player
+                                           -- has not confirmed approximate order
+                                           -- (`/wayorder route confirm`).
+}
+
+Profile intent (internal weights only; never invent estSeconds):
+  fastest           default / primary when it succeeds; comparable-time winner
+  fewer_transfers   penalize non-walk/ride transfers and boat/zeppelin legs
+  avoid_hostile     extra soft penalty near hostile / danger / PvP; hard avoid
+                    of enemy capitals, enemy flight points, and guarded outposts
+                    is always on for every profile
+
+Dedup: two routes are the same when visitOrder and the sequence of leg
+modes plus from/to node ids match. Keep the earlier profile (fastest,
+then fewer_transfers, then avoid_hostile). If only one distinct walkable
+suggestion exists, return exactly one entry. Never emit a near-duplicate
+just to fill three slots.
+
+If the fastest profile is not status "ok" (empty / over_cap / infeasible),
+return that failure as primary and alternatives = {}. Do not invent
+fallback routes.
+
+selectedId is NOT part of RouteBundle or RouteResult. The addon stores it
+after `/wayorder pick 1|2|3` (or an alt id) and GetDisplayState exposes
+alternatives[] / selectedId / selectedTitle. Pick must only switch the
+displayed RouteResult to the chosen alternative's result; it must not
+replan or move the character.
 
 ------------------------------------------------------------------------
 UI display snapshot (Wayorder.UI.GetDisplayState)
 ------------------------------------------------------------------------
 See UI/DisplayData.lua. World map shows the whole trip; minimap shows the
 current segment only. offRoute.forceReroute = false in Phase 1.
+alternatives[] / selectedId / selectedTitle are official Phase 1 display
+fields; the snapshot lists the bundle's alternatives and which one is picked.
 ]]
 
 local addonName, addon = ...
