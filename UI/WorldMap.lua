@@ -12,7 +12,8 @@ local pickerButton
 local linePool = {}
 local pinPool = {}
 local warnPool = {}
-local usedLines, usedPins, usedWarns = 0, 0, 0
+local detourPool = {}
+local usedLines, usedPins, usedWarns, usedDetours = 0, 0, 0, 0
 local providerRegistered = false
 local hooked = false
 
@@ -124,6 +125,37 @@ local function AcquireWarn()
     return mark
 end
 
+local function AcquireDetourMark()
+    usedDetours = usedDetours + 1
+    local mark = detourPool[usedDetours]
+    if not mark then
+        mark = CreateFrame("Frame", nil, overlay)
+        mark:SetSize(72, 16)
+        mark:EnableMouse(true)
+        mark.bg = mark:CreateTexture(nil, "BACKGROUND")
+        mark.bg:SetAllPoints()
+        mark.bg:SetTexture("Interface\\Buttons\\WHITE8x8")
+        mark.bg:SetColorTexture(0.12, 0.05, 0.02, 0.82)
+        mark.label = mark:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        mark.label:SetPoint("CENTER", 0, 1)
+        mark.label:SetTextColor(1.0, 0.72, 0.38)
+        mark:SetScript("OnEnter", function(self)
+            if not self.tooltip then
+                return
+            end
+            GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+            GameTooltip:SetText(self.tooltip, 1, 0.85, 0.55, 1, true)
+            GameTooltip:Show()
+        end)
+        mark:SetScript("OnLeave", function()
+            GameTooltip:Hide()
+        end)
+        detourPool[usedDetours] = mark
+    end
+    mark:Show()
+    return mark
+end
+
 local function ReleaseUnused()
     local i
     for i = usedLines + 1, #linePool do
@@ -135,10 +167,13 @@ local function ReleaseUnused()
     for i = usedWarns + 1, #warnPool do
         warnPool[i]:Hide()
     end
+    for i = usedDetours + 1, #detourPool do
+        detourPool[i]:Hide()
+    end
 end
 
 local function HideAll()
-    usedLines, usedPins, usedWarns = 0, 0, 0
+    usedLines, usedPins, usedWarns, usedDetours = 0, 0, 0, 0
     ReleaseUnused()
 end
 
@@ -269,7 +304,7 @@ local function PlaceAt(frame, x, y)
     frame:SetPoint("CENTER", overlay, "TOPLEFT", px, py)
 end
 
-local function StylePin(pin, stop)
+local function StylePin(pin, stop, detour)
     local status = stop.status or "pending"
     pin.ring:Hide()
     if status == "visited" then
@@ -290,13 +325,67 @@ local function StylePin(pin, stop)
     -- Hollow ring looks messy with a solid square; draw a darker border via size.
     pin.bg:SetColorTexture(0.55, 0.58, 0.62, 1)
     pin.label:SetText(tostring(stop.visitIndex or ""))
-    pin.name:SetText(stop.label or "")
+    local name = stop.label or ""
     local tip = (stop.label or stop.id or "") .. "  ·  " .. (stop.statusLabel or status)
+    if detour then
+        pin.bg:SetColorTexture(0.98, 0.55, 0.22, 1)
+        if status ~= "visited" then
+            pin.fill:SetColorTexture(0.28, 0.12, 0.06, 0.95)
+            pin.name:SetTextColor(1.0, 0.78, 0.45)
+        end
+        name = name .. "  ·  " .. L.UI_DETOUR_MARK
+        tip = tip .. "  ·  " .. UI.Draw.FormatDetourReasons(detour) .. "  ·  " .. L.UI_DETOUR_HINT
+    end
+    pin.name:SetText(name)
     pin.tooltip = tip
 end
 
+local function PlaceDetourLabel(state, seg, mapID)
+    local Draw = UI.Draw
+    if not Draw.IsDetourSegment(seg) then
+        return
+    end
+    local text = Draw.SegmentDetourLabel(state, seg)
+    if not text then
+        return
+    end
+    local midX, midY
+    local legs = seg.legs or {}
+    local j, k
+    for j = 1, #legs do
+        local path = Draw.LegPath(legs[j])
+        for k = 1, #path - 1 do
+            local ax, ay = Draw.Project(path[k].mapId, path[k].x, path[k].y, mapID)
+            local bx, by = Draw.Project(path[k + 1].mapId, path[k + 1].x, path[k + 1].y, mapID)
+            if ax and bx then
+                local mx, my = (ax + bx) / 2, (ay + by) / 2
+                if Clip01(mx, my) then
+                    midX, midY = mx, my
+                    break
+                end
+            end
+        end
+        if midX then
+            break
+        end
+    end
+    if not midX then
+        return
+    end
+    local mark = AcquireDetourMark()
+    PlaceAt(mark, midX, midY)
+    -- Nudge the tag slightly off the stroke so it stays readable.
+    local px, py = CanvasXY(midX, midY)
+    mark:ClearAllPoints()
+    mark:SetPoint("BOTTOM", overlay, "TOPLEFT", px, py + 8)
+    mark.label:SetText(text)
+    mark.tooltip = text .. "\n" .. L.UI_DETOUR_HINT
+    local width = (mark.label.GetStringWidth and mark.label:GetStringWidth()) or 64
+    mark:SetWidth(math.max(48, width + 12))
+end
+
 local function DrawRoute(state, mapID)
-    usedLines, usedPins, usedWarns = 0, 0, 0
+    usedLines, usedPins, usedWarns, usedDetours = 0, 0, 0, 0
     if not overlay or not mapID or not state then
         ReleaseUnused()
         return
@@ -312,13 +401,15 @@ local function DrawRoute(state, mapID)
     end
     local Draw = UI.Draw
     local segments = (state.worldMapRoute and state.worldMapRoute.segments) or state.segments or {}
+    local detourById = Draw.DetourById(state)
     local i, j
     for i = 1, #segments do
-        local legs = segments[i].legs or {}
+        local seg = segments[i]
+        local legs = seg.legs or {}
         for j = 1, #legs do
             local leg = legs[j]
-            local style = Draw.ModeStyle(leg.mode)
-            local conf = leg.confidence or segments[i].confidence
+            local style = Draw.LegStyle(leg, seg)
+            local conf = leg.confidence or seg.confidence
             local alpha = (conf == "provisional") and Draw.PROVISIONAL_ALPHA or Draw.SOLID_ALPHA
             local path = Draw.LegPath(leg)
             local k
@@ -330,6 +421,7 @@ local function DrawRoute(state, mapID)
                 end
             end
         end
+        PlaceDetourLabel(state, seg, mapID)
     end
 
     local stops = state.stops or {}
@@ -340,7 +432,7 @@ local function DrawRoute(state, mapID)
             if x and Clip01(x, y) then
                 local pin = AcquirePin()
                 PlaceAt(pin, x, y)
-                StylePin(pin, s)
+                StylePin(pin, s, s.id and detourById[s.id])
             end
         end
     end

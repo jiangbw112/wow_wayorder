@@ -189,12 +189,17 @@ function UI.RefreshHintBar()
 
     local yards = UI.Draw.OffRouteYards(state)
     local off = yards and yards > OFFROUTE_YARDS
-    local instruction = UI.Draw.CurrentInstruction(state)
+    local instruction = UI.Draw.DecorateInstruction(state, UI.Draw.CurrentInstruction(state))
     local text
     if off then
         text = L.UI_OFFROUTE
         if instruction and instruction ~= "" then
             text = text .. "  ·  " .. instruction
+        else
+            local detour = UI.Draw.CurrentDetourLabel(state)
+            if detour then
+                text = text .. "  ·  " .. detour
+            end
         end
         replanButton:Show()
     else
@@ -212,6 +217,11 @@ function UI.RefreshHintBar()
                 text = string.format(L.UI_NEXT, instruction .. "  ·  " .. L.UI_PROVISIONAL)
             else
                 text = string.format(L.UI_NEXT, instruction)
+            end
+        else
+            local detour = UI.Draw.CurrentDetourLabel(state)
+            if detour then
+                text = detour
             end
         end
         -- Hostile reminder stays a suffix; do not auto-reroute.

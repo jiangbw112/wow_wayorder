@@ -106,6 +106,151 @@ function Draw.FormatAltDuration(seconds)
     return Draw.FormatDuration(seconds)
 end
 
+-- Warm, dashed stroke so detour stretches stand out from mode colors.
+Draw.DETOUR_STYLE = { r = 0.98, g = 0.48, b = 0.22, dashOn = 7, dashOff = 4 }
+
+local DETOUR_REASON_KEYS = {
+    continent_reversal = "UI_DETOUR_REASON_CONTINENT",
+    zone_reversal = "UI_DETOUR_REASON_ZONE",
+    cost_increase = "UI_DETOUR_REASON_COST",
+}
+
+function Draw.DetourReasonLabel(reason)
+    local key = DETOUR_REASON_KEYS[reason or ""]
+    if key and L[key] then
+        return L[key]
+    end
+    if type(reason) == "string" and reason ~= "" then
+        return reason
+    end
+    return nil
+end
+
+-- List every reason in Chinese. Never treat extraInternalCost / costRatio as time.
+function Draw.FormatDetourReasons(detour)
+    local reasons
+    if type(detour) == "table" then
+        if type(detour.reasons) == "table" and #detour.reasons > 0 then
+            reasons = detour.reasons
+        elseif detour.reason then
+            reasons = { detour.reason }
+        elseif detour[1] then
+            reasons = detour
+        end
+    elseif type(detour) == "string" then
+        reasons = { detour }
+    end
+    if not reasons then
+        return L.UI_DETOUR_MARK
+    end
+    local parts = {}
+    local seen = {}
+    local i
+    for i = 1, #reasons do
+        local label = Draw.DetourReasonLabel(reasons[i])
+        if label and not seen[label] then
+            seen[label] = true
+            parts[#parts + 1] = label
+        end
+    end
+    if #parts == 0 then
+        return L.UI_DETOUR_MARK
+    end
+    return table.concat(parts, L.UI_DETOUR_REASON_SEP or "；")
+end
+
+function Draw.DetourStops(state)
+    local route = state and state.route
+    local list = route and route.detourStops
+    if type(list) ~= "table" or #list == 0 then
+        return nil
+    end
+    return list
+end
+
+function Draw.DetourById(state)
+    local map = {}
+    local list = Draw.DetourStops(state)
+    if not list then
+        return map
+    end
+    local i
+    for i = 1, #list do
+        local d = list[i]
+        if d and d.id then
+            map[d.id] = d
+        end
+    end
+    return map
+end
+
+function Draw.IsDetourSegment(seg)
+    if not seg then
+        return false
+    end
+    if seg.isDetour then
+        return true
+    end
+    local legs = seg.legs
+    if not legs then
+        return false
+    end
+    local i
+    for i = 1, #legs do
+        if legs[i].isDetour then
+            return true
+        end
+    end
+    return false
+end
+
+function Draw.SegmentDetour(state, seg)
+    if not Draw.IsDetourSegment(seg) then
+        return nil
+    end
+    local byId = Draw.DetourById(state)
+    return (seg.toStopId and byId[seg.toStopId]) or (seg.fromStopId and byId[seg.fromStopId])
+end
+
+function Draw.SegmentDetourLabel(state, seg)
+    local d = Draw.SegmentDetour(state, seg)
+    if not d then
+        if Draw.IsDetourSegment(seg) then
+            return L.UI_DETOUR_MARK
+        end
+        return nil
+    end
+    local reasons = Draw.FormatDetourReasons(d)
+    if reasons and reasons ~= "" and reasons ~= L.UI_DETOUR_MARK then
+        return L.UI_DETOUR_MARK .. "  ·  " .. reasons
+    end
+    return L.UI_DETOUR_MARK
+end
+
+function Draw.CurrentDetourLabel(state)
+    local seg = state and state.minimap and state.minimap.currentSegment
+    return Draw.SegmentDetourLabel(state, seg)
+end
+
+function Draw.LegStyle(leg, segment)
+    local style = Draw.ModeStyle(leg and leg.mode)
+    if (leg and leg.isDetour) or Draw.IsDetourSegment(segment) then
+        return Draw.DETOUR_STYLE
+    end
+    return style
+end
+
+function Draw.DecorateInstruction(state, text)
+    if not text or text == "" then
+        return text
+    end
+    local detour = Draw.CurrentDetourLabel(state)
+    if detour then
+        return text .. "  ·  " .. detour
+    end
+    return text
+end
+
 function Draw.WarningKind(w)
     if type(w) == "string" then
         return w

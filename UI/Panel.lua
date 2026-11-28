@@ -23,6 +23,9 @@ local addHereButton
 local clearButton
 local altHeader
 local altButtons = {}
+local detourHeader
+local detourHint
+local detourRows = {}
 local suppressPrefill = false
 local pendingHardMessage = false
 
@@ -361,8 +364,93 @@ local function RenderRows()
         rows[i]:Hide()
         rows[i].onToggle = nil
     end
-    scrollChild:SetHeight(math.max(1, #items * ROW_HEIGHT))
     return items
+end
+
+local function AcquireDetourRow(index)
+    local row = detourRows[index]
+    if row then
+        return row
+    end
+    row = CreateFrame("Frame", nil, scrollChild)
+    row:SetHeight(22)
+    row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.text:SetPoint("TOPLEFT", 8, 0)
+    row.text:SetPoint("TOPRIGHT", 0, 0)
+    row.text:SetJustifyH("LEFT")
+    if row.text.SetWordWrap then
+        row.text:SetWordWrap(true)
+    end
+    detourRows[index] = row
+    return row
+end
+
+local function EnsureDetourHeader()
+    if detourHeader then
+        return
+    end
+    detourHeader = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    detourHeader:SetJustifyH("LEFT")
+    detourHeader:SetText(L.UI_DETOUR_HEADER)
+    detourHeader:SetTextColor(0.98, 0.62, 0.32)
+    detourHint = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    detourHint:SetJustifyH("LEFT")
+    detourHint:SetText(L.UI_DETOUR_HINT)
+    if detourHint.SetWordWrap then
+        detourHint:SetWordWrap(true)
+    end
+end
+
+-- Consume state.route.detourStops only. Hide the block when the list is empty
+-- (including a single-target route, which the planner never marks as a detour).
+local function RenderDetours(state, itemCount)
+    local y = itemCount * ROW_HEIGHT
+    local list = UI.Draw.DetourStops(state)
+    if not list then
+        if detourHeader then
+            detourHeader:Hide()
+        end
+        if detourHint then
+            detourHint:Hide()
+        end
+        local i
+        for i = 1, #detourRows do
+            detourRows[i]:Hide()
+        end
+        return y
+    end
+    EnsureDetourHeader()
+    if itemCount > 0 then
+        y = y + 10
+    end
+    detourHeader:ClearAllPoints()
+    detourHeader:SetPoint("TOPLEFT", 0, -y)
+    detourHeader:SetPoint("RIGHT", 0, 0)
+    detourHeader:Show()
+    y = y + 18
+    detourHint:ClearAllPoints()
+    detourHint:SetPoint("TOPLEFT", 0, -y)
+    detourHint:SetPoint("RIGHT", 0, 0)
+    detourHint:Show()
+    y = y + 16
+    local i
+    for i = 1, #list do
+        local d = list[i]
+        local row = AcquireDetourRow(i)
+        local label = (d and (d.label or d.id)) or ""
+        local reasons = UI.Draw.FormatDetourReasons(d)
+        row.text:SetText("·  " .. label .. "  ·  " .. reasons)
+        row.text:SetTextColor(0.98, 0.78, 0.48)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -y)
+        row:SetPoint("RIGHT", 0, 0)
+        row:Show()
+        y = y + 22
+    end
+    for i = #list + 1, #detourRows do
+        detourRows[i]:Hide()
+    end
+    return y
 end
 
 local function StyleAltButton(button, alt, selected)
@@ -477,6 +565,8 @@ function UI.RefreshPanel()
     local state = UI.GetDisplayState()
     SetChipLabel(state)
     local items = RenderRows()
+    local detourHeight = RenderDetours(state, #items)
+    scrollChild:SetHeight(math.max(1, detourHeight))
     countLabel:SetText(string.format(L.UI_STOP_COUNT, state.stopLimit.count, state.stopLimit.defaultLimit, state.stopLimit.hardLimit))
     if #items == 0 then
         messageLabel:SetText(L.UI_EMPTY_QUESTS)
