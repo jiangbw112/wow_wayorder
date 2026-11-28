@@ -26,6 +26,10 @@ local altButtons = {}
 local detourHeader
 local detourHint
 local detourRows = {}
+local hearthHeader
+local hearthBody
+local legsHeader
+local legRows = {}
 local suppressPrefill = false
 local pendingHardMessage = false
 
@@ -453,6 +457,158 @@ local function RenderDetours(state, itemCount)
     return y
 end
 
+local function FontHeight(fs, fallback)
+    if fs and fs.GetStringHeight then
+        local h = fs:GetStringHeight()
+        if type(h) == "number" and h > 0 then
+            return math.ceil(h)
+        end
+    end
+    return fallback
+end
+
+local function EnsureHearthBlock()
+    if hearthHeader then
+        return
+    end
+    hearthHeader = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    hearthHeader:SetJustifyH("LEFT")
+    hearthHeader:SetText(L.UI_HEARTH_HEADER)
+    hearthHeader:SetTextColor(0.95, 0.72, 0.42)
+    hearthBody = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    hearthBody:SetJustifyH("LEFT")
+    hearthBody:SetJustifyV("TOP")
+    if hearthBody.SetWordWrap then
+        hearthBody:SetWordWrap(true)
+    end
+    hearthBody:SetTextColor(0.92, 0.86, 0.72)
+end
+
+local function HideHearthBlock()
+    if hearthHeader then
+        hearthHeader:Hide()
+    end
+    if hearthBody then
+        hearthBody:Hide()
+    end
+end
+
+-- Uses state.hearth (pass-through of RouteResult.hearth) or state.route.hearth.
+-- Suggestion only; this block is never a click-to-use control.
+local function RenderHearth(state, y)
+    local hearth = UI.Draw.HearthFromState(state)
+    local text = UI.Draw.FormatHearthStatus(hearth)
+    if not text or text == "" then
+        HideHearthBlock()
+        return y
+    end
+    EnsureHearthBlock()
+    if y > 0 then
+        y = y + 12
+    end
+    hearthHeader:ClearAllPoints()
+    hearthHeader:SetPoint("TOPLEFT", 0, -y)
+    hearthHeader:SetPoint("RIGHT", 0, 0)
+    hearthHeader:Show()
+    y = y + 18
+    hearthBody:ClearAllPoints()
+    hearthBody:SetPoint("TOPLEFT", 0, -y)
+    hearthBody:SetPoint("RIGHT", 0, 0)
+    hearthBody:SetWidth(scrollChild:GetWidth())
+    hearthBody:SetText(text)
+    hearthBody:Show()
+    y = y + FontHeight(hearthBody, 48) + 4
+    return y
+end
+
+local function EnsureLegsHeader()
+    if legsHeader then
+        return
+    end
+    legsHeader = scrollChild:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    legsHeader:SetJustifyH("LEFT")
+    legsHeader:SetText(L.UI_LEGS_HEADER)
+    legsHeader:SetTextColor(0.85, 0.95, 1)
+end
+
+local function AcquireLegRow(index)
+    local row = legRows[index]
+    if row then
+        return row
+    end
+    row = CreateFrame("Frame", nil, scrollChild)
+    row:SetHeight(22)
+    row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.text:SetPoint("TOPLEFT", 0, 0)
+    row.text:SetPoint("TOPRIGHT", 0, 0)
+    row.text:SetJustifyH("LEFT")
+    row.text:SetJustifyV("TOP")
+    if row.text.SetWordWrap then
+        row.text:SetWordWrap(true)
+    end
+    legRows[index] = row
+    return row
+end
+
+local function HideLegs()
+    if legsHeader then
+        legsHeader:Hide()
+    end
+    local i
+    for i = 1, #legRows do
+        legRows[i]:Hide()
+    end
+end
+
+-- Full in-order leg list from GetDisplayState segments. Keep destination
+-- checkboxes and alternatives; this only appends after those blocks.
+local function RenderLegs(state, y)
+    local status = state and (state.status or (state.route and state.route.status))
+    local list = (status == "ok") and UI.Draw.FlattenLegs(state) or {}
+    if #list == 0 then
+        HideLegs()
+        return y
+    end
+    EnsureLegsHeader()
+    if y > 0 then
+        y = y + 12
+    end
+    legsHeader:ClearAllPoints()
+    legsHeader:SetPoint("TOPLEFT", 0, -y)
+    legsHeader:SetPoint("RIGHT", 0, 0)
+    legsHeader:Show()
+    y = y + 18
+    local i
+    for i = 1, #list do
+        local entry = list[i]
+        local row = AcquireLegRow(i)
+        local line = UI.Draw.FormatLegLine(i, entry)
+        row.text:SetText(line)
+        if entry.isCurrent then
+            row.text:SetTextColor(0.55, 0.90, 1.0)
+        elseif entry.isPast then
+            row.text:SetTextColor(0.62, 0.64, 0.66)
+        else
+            row.text:SetTextColor(0.90, 0.92, 0.94)
+        end
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -y)
+        row:SetPoint("RIGHT", 0, 0)
+        row.text:SetWidth(scrollChild:GetWidth())
+        local h = FontHeight(row.text, 22)
+        if h < 20 then
+            h = 22
+        end
+        row:SetHeight(h + 2)
+        row:Show()
+        y = y + h + 4
+    end
+    for i = #list + 1, #legRows do
+        legRows[i]:Hide()
+    end
+    return y
+end
+
 local function StyleAltButton(button, alt, selected)
     local style = UI.Draw.ProfileStyle(alt.profile)
     local fillA = selected and 0.28 or 0.10
@@ -565,8 +721,10 @@ function UI.RefreshPanel()
     local state = UI.GetDisplayState()
     SetChipLabel(state)
     local items = RenderRows()
-    local detourHeight = RenderDetours(state, #items)
-    scrollChild:SetHeight(math.max(1, detourHeight))
+    local y = RenderDetours(state, #items)
+    y = RenderHearth(state, y)
+    y = RenderLegs(state, y)
+    scrollChild:SetHeight(math.max(1, y))
     countLabel:SetText(string.format(L.UI_STOP_COUNT, state.stopLimit.count, state.stopLimit.defaultLimit, state.stopLimit.hardLimit))
     if #items == 0 then
         messageLabel:SetText(L.UI_EMPTY_QUESTS)
