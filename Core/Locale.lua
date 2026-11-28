@@ -1,0 +1,37 @@
+-- Wayorder: zhCN strings used by the first-slice commands and debug UI.
+local addonName, addon = ...
+local L = {}
+addon.L = L
+
+L.HELP = "命令：/wayorder list [all] | add <序号或任务ID> | addhere | addpin | remove <序号或id> | stops | clearstops | route [confirm] | pick 1|2|3 | set [序号] | clear | toggle | ui | status | dumpids | help"
+L.ENABLED = "显示已开启。"
+L.DISABLED = "显示已关闭（偏离不会强制拉回路点）。"
+L.NO_TURNINS = "当前没有待交任务。"
+L.NO_QUESTS = "任务日志里没有可添加的任务。"
+L.ADDED = "已加入停靠点。"
+L.ALREADY = "该停靠点已在列表中。"
+L.REMOVED = "已移除停靠点。"
+L.NOT_FOUND = "找不到这个停靠点或任务。"
+L.SOFT_LIMIT = "已超过默认上限 8（硬顶 12）。请考虑先缩范围。"
+L.HARD_LIMIT = "已达到硬顶 12 个停靠点，请先缩范围再添加。"
+L.CLEARED_STOPS = "已清空停靠点。"
+L.NO_COORDS = "没有官方或自定义坐标，不能设路点，也不会编造坐标。"
+L.WAYPOINT_SET = "已设置官方用户路点。"
+L.WAYPOINT_SET_NO_ST = "已设置官方用户路点，但超级追踪用户路点未得到确认（不报假成功）。"
+L.WAYPOINT_CLEAR = "已清除官方用户路点。"
+L.WAYPOINT_FAIL = "设路点失败。"
+L.CANNOT_SET = "当前地图不允许设置用户路点。"
+L.NO_PLANNER = "路线组规划器尚未接入。已发出 RouteRequest，返回缺数据原因，没有编造访问顺序。"
+L.NO_STOPS = "还没有停靠点。可用 /wayorder list 查看待交任务，再用 /wayorder add <序号> 添加。"
+L.ROUTE_OK = "已收到路线结果。"
+L.NEED_POS = "读不到角色坐标（副本内或机密值限制时会这样），无法把当前位置加为地图点。"
+L.NEED_PIN = "当前没有官方用户路点。请先在地图上设点，或用 /wayorder addhere。"
+L.USAGE_ADD = "用法：/wayorder add <list 序号或任务ID>"
+L.USAGE_REMOVE = "用法：/wayorder remove <停靠点序号或 stopId>"
+
+L.ROUTE_NEED_CONFIRM = "已超过默认上限 8 个停靠。请先缩范围，或输入 /wayorder route confirm 以使用近似访问顺序规划。"
+L.ROUTE_ALTS = "最多三条建议路线（只保留真正不同的走法）。用 /wayorder pick 1|2|3 选一条。"
+L.ROUTE_NO_ALTS = "当前没有可选用的路线。"
+L.ROUTE_PICKED = "已选用这条路线。"
+L.USAGE_PICK = "用法：/wayorder pick 1|2|3"
+L.EST_UNTIMED = "含无法计时路段（船、飞点、传送不报时刻）"

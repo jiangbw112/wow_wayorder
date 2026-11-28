@@ -1,0 +1,29 @@
+## Interface: 16001
+## Title: Wayorder
+## Title-zhCN: 航线
+## Notes: Display-only route suggestions for WoW Forever. Players walk, fly, and take boats themselves.
+## Notes-zhCN: 只显示建议路线与访问顺序，玩家自己走路、点飞点和坐船。
+## Author: Bowen J
+## Version: 0.1.0
+## SavedVariables: WayorderDB
+## AllowLoadGameType: forever
+## ExcludeLoadGameType: standard, classic
+## IconTexture: Interface\Icons\INV_Misc_Map_01
+
+# Load order: shared core first, then feature modules, UI, then slash/event wiring.
+Core\Constants.lua
+Core\Util.lua
+Core\Locale.lua
+QuestLog\QuestLog.lua
+Destinations\Destinations.lua
+Waypoints\Waypoints.lua
+Arrow\Arrow.lua
+Taxi\Taxi.lua
+RouteData\Contract.lua
+RouteData\RouteData.lua
+RouteData\TransportData.lua
+RouteData\Transport_v0_1.lua
+RouteData\Planner.lua
+UI\DisplayData.lua
+UI\UI.lua
+Core\Core.lua

@@ -1,0 +1,1652 @@
+-- Wayorder route planner (finalized RouteRequest / RouteResult).
+-- Uses transport-v0.1 static pack plus optional C_TaxiMap discovery.
+-- Does not invent flight/boat/zeppelin/tram/portal travel seconds.
+-- Lua 5.1 compatible. No movement or travel-execution APIs.
+local addonName, addon = ...
+local Planner = {}
+addon.Planner = Planner
+
+local SOFT_LIMIT = 8
+local HARD_LIMIT = 12
+local WALK_SPEED = 7.0
+local RIDE_SPEED_60 = 7.0 * 1.6
+local RIDE_SPEED_100 = 14.0
+local DEFAULT_ZONE_YARDS = 4000
+local UNTIMED_BOARD = 45
+local UNTIMED_RANK_SPEED = 22
+local DEFAULT_SOFT_PVP = 180
+local ARRIVE_EPS = 0.04
+
+local mapInfoOverride = {}
+local discoveredNameOverride = nil -- set of node ids for tests
+
+function Planner.SetMapInfo(mapId, info)
+    mapInfoOverride[mapId] = info
+end
+
+function Planner.ClearMapInfo()
+    mapInfoOverride = {}
+end
+
+function Planner.SetDiscoveredNodeIds(ids)
+    if ids == nil then
+        discoveredNameOverride = nil
+        return
+    end
+    discoveredNameOverride = {}
+    local i
+    for i = 1, #ids do
+        discoveredNameOverride[ids[i]] = true
+    end
+end
+
+-- Route-team test hook: zone/name -> uiMapID bindings (not Forever facts).
+function Planner.SetTestZoneMaps(nameToMapId)
+    if not nameToMapId then
+        return
+    end
+    local byId = {}
+    local name, mapId
+    for name, mapId in pairs(nameToMapId) do
+        if mapId then
+            local info = byId[mapId] or { mapId = mapId }
+            -- Heuristic: CJK in the first UTF-8 byte range for Chinese labels.
+            local b1 = string.byte(name, 1)
+            if b1 and b1 >= 228 then
+                info.zoneCN = info.zoneCN or name
+            else
+                info.zone = info.zone or name
+            end
+            info.name = info.zone or info.name or name
+            -- Continents used by the v0.1 pack, derived from zone names in the pack.
+            local z = string.lower(name)
+            if string.find(z, "kalimdor", 1, true) or string.find(z, "卡利姆多", 1, true)
+                or string.find(z, "darnassus", 1, true) or string.find(z, "达纳苏斯", 1, true)
+                or string.find(z, "teldrassil", 1, true) or string.find(z, "泰达希尔", 1, true)
+                or string.find(z, "darkshore", 1, true) or string.find(z, "黑海岸", 1, true)
+                or string.find(z, "tanaris", 1, true) or string.find(z, "塔纳利斯", 1, true)
+                or string.find(z, "orgrimmar", 1, true) or string.find(z, "奥格瑞玛", 1, true)
+                or string.find(z, "thunder bluff", 1, true) or string.find(z, "雷霆崖", 1, true)
+                or string.find(z, "mulgore", 1, true) or string.find(z, "durotar", 1, true)
+                or string.find(z, "barrens", 1, true) or string.find(z, "ashenvale", 1, true)
+                or string.find(z, "desolace", 1, true) or string.find(z, "feralas", 1, true)
+                or string.find(z, "moonglade", 1, true) or string.find(z, "winterspring", 1, true)
+                or string.find(z, "silithus", 1, true) or string.find(z, "ungoro", 1, true)
+                or string.find(z, "dustwallow", 1, true) or string.find(z, "azshara", 1, true)
+                or string.find(z, "felwood", 1, true) or string.find(z, "stonetalon", 1, true)
+                or string.find(z, "thousand needles", 1, true) then
+                info.continent = "kalimdor"
+            else
+                info.continent = info.continent or "eastern_kingdoms"
+            end
+            byId[mapId] = info
+        end
+    end
+    local id, info
+    for id, info in pairs(byId) do
+        Planner.SetMapInfo(id, info)
+    end
+end
+
+local function Data()
+    return addon.Transport or addon.TransportData
+end
+
+local function lower(s)
+    if not s then
+        return nil
+    end
+    return string.lower(s)
+end
+
+local function confRank(c)
+    if c == "official" then
+        return 1
+    end
+    if c == "client" then
+        return 2
+    end
+    return 3
+end
+
+local function worstConf(a, b)
+    if confRank(a or "provisional") >= confRank(b or "provisional") then
+        return a or "provisional"
+    end
+    return b or "provisional"
+end
+
+local function Warn(kind, text)
+    return { kind = kind, severity = "warn", text = text }
+end
+
+local function GroundSpeed(level)
+    level = tonumber(level) or 1
+    if level >= 60 then
+        return RIDE_SPEED_100, "ride"
+    end
+    if level >= 40 then
+        return RIDE_SPEED_60, "ride"
+    end
+    return WALK_SPEED, "walk"
+end
+
+local function CopyWarnings(list)
+    local out = {}
+    if not list then
+        return out
+    end
+    local i
+    for i = 1, #list do
+        out[i] = { kind = list[i].kind, severity = list[i].severity or "warn", text = list[i].text }
+    end
+    return out
+end
+
+local function AppendWarn(list, kind, text)
+    local i
+    for i = 1, #list do
+        if list[i].kind == kind and list[i].text == text then
+            return
+        end
+    end
+    list[#list + 1] = Warn(kind, text)
+end
+
+function Planner.ResolveMap(mapId)
+    if mapId ~= nil and mapInfoOverride[mapId] then
+        return mapInfoOverride[mapId]
+    end
+    if mapId == nil or not C_Map then
+        return nil
+    end
+    local info = {}
+    if C_Map.GetMapInfo then
+        local mi = C_Map.GetMapInfo(mapId)
+        if mi then
+            info.zone = mi.name
+            info.name = mi.name
+            info.mapType = mi.mapType
+            info.parent = mi.parentMapID
+        end
+    end
+    if C_Map.GetMapWorldSize then
+        local w, h = C_Map.GetMapWorldSize(mapId)
+        if addon.Util and addon.Util.IsReadable and addon.Util.IsReadable(w) then
+            info.widthYards = w
+            info.heightYards = h
+        elseif type(w) == "number" and type(h) == "number" then
+            info.widthYards = w
+            info.heightYards = h
+        end
+    end
+    -- Climb parents to guess continent when possible.
+    if C_Map.GetMapInfo and info.parent then
+        local pid = info.parent
+        local guard = 0
+        while pid and guard < 8 do
+            guard = guard + 1
+            local p = C_Map.GetMapInfo(pid)
+            if not p then
+                break
+            end
+            local n = lower(p.name or "")
+            if n == "eastern kingdoms" or n == "东部王国" then
+                info.continent = "eastern_kingdoms"
+                break
+            end
+            if n == "kalimdor" or n == "卡利姆多" then
+                info.continent = "kalimdor"
+                break
+            end
+            pid = p.parentMapID
+        end
+    end
+    return info
+end
+
+local function IndexData()
+    local pack = Data()
+    local byId = {}
+    local byZone = {}
+    local i
+    for i = 1, #pack.nodes do
+        local n = pack.nodes[i]
+        byId[n.id] = n
+        local keys = { lower(n.zone), lower(n.zoneCN) }
+        local k
+        for k = 1, #keys do
+            if keys[k] then
+                byZone[keys[k]] = byZone[keys[k]] or {}
+                byZone[keys[k]][#byZone[keys[k]] + 1] = n
+            end
+        end
+    end
+    return pack, byId, byZone
+end
+
+local function MapMatchesNode(resolved, node)
+    if not resolved then
+        return false
+    end
+    local names = { lower(resolved.zone), lower(resolved.zoneCN), lower(resolved.name) }
+    local targets = { lower(node.zone), lower(node.zoneCN) }
+    local i, j
+    for i = 1, #names do
+        if names[i] then
+            for j = 1, #targets do
+                if targets[j] and names[i] == targets[j] then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function NodesInMap(mapId, byZone, byId)
+    local resolved = Planner.ResolveMap(mapId)
+    local out = {}
+    local seen = {}
+    if resolved then
+        local keys = { lower(resolved.zone), lower(resolved.zoneCN), lower(resolved.name) }
+        local k, i
+        for k = 1, #keys do
+            local list = keys[k] and byZone[keys[k]]
+            if list then
+                for i = 1, #list do
+                    if not seen[list[i].id] then
+                        seen[list[i].id] = true
+                        out[#out + 1] = list[i]
+                    end
+                end
+            end
+        end
+    end
+    return out, resolved
+end
+
+local function ZoneYards(resolved)
+    local w = resolved and resolved.widthYards or DEFAULT_ZONE_YARDS
+    local h = resolved and resolved.heightYards or DEFAULT_ZONE_YARDS
+    local official = resolved and resolved.widthYards and resolved.heightYards
+    return w, h, official
+end
+
+-- /way 0-100 -> C_Map 0-1
+local function ToMap01(x)
+    if x == nil then
+        return nil
+    end
+    return x / 100
+end
+
+local function PlaceFromNode(node, mapId)
+    return {
+        id = node.id,
+        mapId = mapId,
+        x = ToMap01(node.x),
+        y = ToMap01(node.y),
+        label = node.nameCN or node.name,
+    }
+end
+
+local function PlaceFromStop(stop)
+    return {
+        id = stop.id or "origin",
+        mapId = stop.mapId,
+        x = stop.x,
+        y = stop.y,
+        label = stop.label,
+    }
+end
+
+local function SameFactionOrNeutral(edgeFaction, playerFaction)
+    if not edgeFaction or edgeFaction == "neutral" then
+        return true
+    end
+    return edgeFaction == playerFaction
+end
+
+local function IsHardAvoidNode(node, playerFaction, exceptionIds)
+    if exceptionIds and exceptionIds[node.id] then
+        return false
+    end
+    if node.hardAvoidFor and node.hardAvoidFor == playerFaction then
+        -- enemy_capital / enemy_flight_point / enemy_guarded_outpost
+        if node.capital or node.kind == "flight" or node.guarded then
+            return true
+        end
+        if node.kind == "dock" or node.kind == "portal" then
+            -- guarded enemy docks/portals (e.g. Stormwind Harbor) are also blocked mid-route
+            if node.guarded or node.capital then
+                return true
+            end
+        end
+    end
+    if node.faction and node.faction ~= "neutral" and node.faction ~= playerFaction then
+        if node.kind == "flight" or node.capital or (node.guarded and node.kind ~= "dock") then
+            -- enemy flight points always hard-deleted unless destination exception
+            if node.kind == "flight" or node.capital or node.guarded then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function DestinationWarning(node, playerFaction)
+    if not node then
+        return nil
+    end
+    if node.faction and node.faction ~= "neutral" and node.faction ~= playerFaction then
+        if node.capital then
+            return Warn("danger_zone", "目的地在敌对主城（" .. (node.nameCN or node.name) .. "），仍为你规划，请自行判断风险。")
+        end
+        if node.guarded then
+            return Warn("hostile_nearby", "目的地附近有敌对守卫（" .. (node.nameCN or node.name) .. "）。")
+        end
+        if node.kind == "flight" then
+            return Warn("hostile_nearby", "目的地是敌对飞点（" .. (node.nameCN or node.name) .. "）。")
+        end
+    end
+    return nil
+end
+
+local function HasCoords(n)
+    return n and type(n.x) == "number" and type(n.y) == "number"
+end
+
+local function YardDistance01(x1, y1, x2, y2, widthYards, heightYards)
+    local dx = (x2 - x1) * widthYards
+    local dy = (y2 - y1) * heightYards
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+local function BuildDiscovery(request, byId)
+    -- Returns function(nodeId) -> "yes" | "no" | "unknown"
+    local names = {}
+    if discoveredNameOverride then
+        return function(id)
+            if discoveredNameOverride[id] then
+                return "yes"
+            end
+            return "no"
+        end
+    end
+    local snap = request._taxiSnapshot
+    if snap and snap.nodes then
+        local i
+        for i = 1, #snap.nodes do
+            local n = snap.nodes[i]
+            local discovered = (n.isUndiscovered == false)
+            local key = lower(n.name)
+            if key then
+                names[key] = discovered
+            end
+            if n.nameCN then
+                names[lower(n.nameCN)] = discovered
+            end
+        end
+    end
+    -- Also map any numeric IDs later when a table exists; none in v0.1.
+    return function(id)
+        local node = byId[id]
+        if not node then
+            return "unknown"
+        end
+        local a = names[lower(node.name)]
+        local b = names[lower(node.nameCN)]
+        local flag
+        if a ~= nil then
+            flag = a
+        end
+        if b ~= nil then
+            flag = flag or b
+        end
+        if flag == true then
+            return "yes"
+        end
+        if flag == false then
+            return "no"
+        end
+        return "unknown"
+    end
+end
+
+local function NewGraph()
+    return { adj = {}, nodes = {} }
+end
+
+local function EnsureGNode(graph, id, meta)
+    if not graph.nodes[id] then
+        graph.nodes[id] = meta or { id = id }
+        graph.adj[id] = {}
+    end
+    return graph.nodes[id]
+end
+
+local function AddEdge(graph, fromId, toId, edge)
+    EnsureGNode(graph, fromId)
+    EnsureGNode(graph, toId)
+    graph.adj[fromId][#graph.adj[fromId] + 1] = { to = toId, edge = edge }
+end
+
+local function TransportRankWeight(fromNode, toNode, resolvedFrom, resolvedTo)
+    -- Internal ranking only; never copied to estSeconds.
+    local x1, y1, x2, y2 = ToMap01(fromNode and fromNode.x), ToMap01(fromNode and fromNode.y), ToMap01(toNode and toNode.x), ToMap01(toNode and toNode.y)
+    if x1 and y1 and x2 and y2 and fromNode and toNode and fromNode.zone == toNode.zone then
+        local w, h = ZoneYards(resolvedFrom or resolvedTo or {})
+        local yards = YardDistance01(x1, y1, x2, y2, w, h)
+        return UNTIMED_BOARD + yards / UNTIMED_RANK_SPEED
+    end
+    return UNTIMED_BOARD + 90
+end
+
+local function MakeWalkEdge(fromPlace, toPlace, resolved, level, confidence)
+    local speed, mode = GroundSpeed(level)
+    local w, h, hasSize = ZoneYards(resolved or {})
+    local est = nil
+    if fromPlace.x and fromPlace.y and toPlace.x and toPlace.y then
+        local yards = YardDistance01(fromPlace.x, fromPlace.y, toPlace.x, toPlace.y, w, h)
+        est = yards / speed
+    end
+    local conf = confidence or (hasSize and "client" or "provisional")
+    local warnings = {}
+    if est == nil then
+        AppendWarn(warnings, "untimed", "这段步行/骑乘没有可用计时。")
+    elseif not hasSize then
+        conf = "provisional"
+        AppendWarn(warnings, "low_confidence", "地图尺寸未回填，步行时间按粗略默认距离估算。")
+    end
+    local labelTo = toPlace.label or "目的地"
+    local instruction
+    if mode == "ride" then
+        instruction = "骑乘前往" .. labelTo
+    else
+        instruction = "步行前往" .. labelTo
+    end
+    local weight
+    if est ~= nil then
+        weight = est
+    else
+        weight = UNTIMED_BOARD + 30
+    end
+    return {
+        mode = mode,
+        from = fromPlace,
+        to = toPlace,
+        instruction = instruction,
+        estSeconds = est,
+        goldCost = "unknown",
+        confidence = conf,
+        requiresDiscovered = false,
+        oneWay = false,
+        warnings = warnings,
+        _weight = weight,
+    }
+end
+
+local function ModeVerb(mode)
+    if mode == "boat" then
+        return "乘船"
+    end
+    if mode == "zeppelin" then
+        return "乘飞艇"
+    end
+    if mode == "tram" then
+        return "乘坐矿道地铁"
+    end
+    if mode == "portal" then
+        return "进入传送门"
+    end
+    if mode == "flight" then
+        return "乘飞往"
+    end
+    if mode == "ride" then
+        return "骑乘前往"
+    end
+    return "前往"
+end
+
+local function MakeTransportEdge(fromNode, toNode, spec, mapFrom, mapTo, discovery, profile, request)
+    local fromPlace = PlaceFromNode(fromNode, mapFrom)
+    local toPlace = PlaceFromNode(toNode, mapTo)
+    local fromLabel = fromNode.nameCN or fromNode.name
+    local toLabel = toNode.nameCN or toNode.name
+    local mode = spec.mode
+    local instruction
+    if mode == "flight" then
+        instruction = "在" .. fromLabel .. "乘飞往" .. toLabel
+    else
+        instruction = "在" .. fromLabel .. ModeVerb(mode) .. "前往" .. toLabel
+    end
+    local warnings = {}
+    local est = spec.estSeconds -- may be nil; do not invent
+    if est == nil then
+        AppendWarn(warnings, "untimed", "该" .. (mode == "flight" and "飞行" or "交通") .. "路段没有收录旅行时间，不虚构秒数。")
+    end
+    if spec.confidence == "provisional" then
+        AppendWarn(warnings, "low_confidence", "该路段信心度为暂定，请以游戏内为准。")
+    end
+    local gold = "unknown"
+    if spec._forwardGold ~= nil then
+        gold = spec._forwardGold
+    elseif spec.goldCostCopper ~= nil then
+        gold = spec.goldCostCopper
+    end
+    local disc = "unknown"
+    if spec.requiresDiscovered then
+        local a = discovery(fromNode.id)
+        local b = discovery(toNode.id)
+        if a == "no" or b == "no" then
+            return nil
+        end
+        if a == "unknown" or b == "unknown" then
+            disc = "unknown"
+            AppendWarn(warnings, "undiscovered_taxi", "尚未确认是否已开通该飞点，规划时暂可用，请以游戏内已发现飞点为准。")
+        end
+    end
+    local weight
+    if est ~= nil then
+        weight = est
+    else
+        weight = TransportRankWeight(fromNode, toNode)
+    end
+    if profile.transferPenalty and mode ~= "walk" and mode ~= "ride" then
+        weight = weight + profile.transferPenalty
+    end
+    if profile.boatPenalty and (mode == "boat" or mode == "zeppelin") then
+        weight = weight + profile.boatPenalty
+    end
+    return {
+        mode = mode,
+        from = fromPlace,
+        to = toPlace,
+        instruction = instruction,
+        estSeconds = est,
+        goldCost = gold,
+        confidence = spec.confidence or "client",
+        requiresDiscovered = not not spec.requiresDiscovered,
+        oneWay = not not spec.oneWay,
+        stayAboard = nil,
+        stayAboardHint = spec.stayAboardHint,
+        cycleId = spec._cycleId,
+        warnings = warnings,
+        _weight = weight,
+        _fromNodeId = fromNode.id,
+        _toNodeId = toNode.id,
+    }
+end
+
+local function ApplyHostileWeight(edge, toNode, playerFaction, profile, request)
+    if not toNode then
+        return
+    end
+    local soft = (request.player.ruleSet == "pvp" or request.player.ruleSet == "rp-pvp" or request.player.avoidHostilePlayers)
+    local penalty = 0
+    if profile.hostilePenalty and profile.hostilePenalty > 0 then
+        if toNode.faction and toNode.faction ~= "neutral" and toNode.faction ~= playerFaction then
+            penalty = penalty + profile.hostilePenalty
+            AppendWarn(edge.warnings, "danger_zone", "这条备选尽量绕开敌对区域，但仍可能经过风险地带。")
+        end
+    elseif soft then
+        if toNode.faction and toNode.faction ~= "neutral" and toNode.faction ~= playerFaction then
+            penalty = penalty + DEFAULT_SOFT_PVP
+            AppendWarn(edge.warnings, "pvp_zone", "当前规则集或选项要求躲开敌对玩家，经过该区域有额外风险。")
+        end
+    end
+    edge._weight = (edge._weight or 0) + penalty
+end
+
+local CYCLE_ID = "loop:auberdine_menethil_southshore"
+
+local function BuildGraph(request, profile, pack, byId, byZone)
+    local graph = NewGraph()
+    local playerFaction = request.player.faction
+    local level = request.player.level or 1
+    local discovery = BuildDiscovery(request, byId)
+    local exceptionIds = {}
+    -- Origin and stop snaps may mark exceptions after placement.
+    graph.exceptionIds = exceptionIds
+    graph.discovery = discovery
+    return graph, discovery
+end
+
+-- Continue in same file: place points, fill edges, dijkstra, tsp, result.
+function Planner._DebugConstants()
+    return { soft = SOFT_LIMIT, hard = HARD_LIMIT }
+end
+
+Planner.SOFT_LIMIT = SOFT_LIMIT
+Planner.HARD_LIMIT = HARD_LIMIT
+
+-- The rest is attached below via the main Plan function in this file.
+
+local function emptyResult(status, reason, message, stopCount, extra)
+    local reasonCode
+    if status == "empty" then
+        reasonCode = "NO_STOPS"
+    elseif status == "over_cap" then
+        reasonCode = "STOP_LIMIT_EXCEEDED"
+    elseif reason == "missing_coords" then
+        reasonCode = "MISSING_COORDS"
+    elseif reason == "no_path" then
+        reasonCode = "NO_PATH"
+    elseif reason == "hostile_block" then
+        reasonCode = "HOSTILE_BLOCK"
+    elseif reason == "NO_PLAYER_POSITION" then
+        reasonCode = "NO_PLAYER_POSITION"
+        reason = nil
+    else
+        reasonCode = reason
+    end
+    local r = {
+        contractVersion = (addon.CONTRACT_VERSION or "0.1"),
+        dataVersion = "0.1.0",
+        status = status,
+        ok = false,
+        reason = reasonCode,
+        message = message or "",
+        defaultStopLimit = SOFT_LIMIT,
+        hardStopLimit = HARD_LIMIT,
+        stopCount = stopCount or 0,
+        orderExact = true,
+        infeasibleReason = reason,
+        infeasibleMessage = message,
+        requestStopIds = {},
+        missingCoords = {},
+        visitOrder = {},
+        segments = {},
+        legs = {},
+        totalEstSeconds = nil,
+        warnings = {},
+        currentLegIndex = 1,
+    }
+    if extra then
+        local k, v
+        for k, v in pairs(extra) do
+            r[k] = v
+        end
+    end
+    return r
+end
+
+local function CopyPlace(p)
+    if not p then
+        return nil
+    end
+    return { id = p.id, mapId = p.mapId, x = p.x, y = p.y, label = p.label }
+end
+
+local function CopyLeg(leg, stayAboard)
+    local w = CopyWarnings(leg.warnings)
+    local out = {
+        mode = leg.mode,
+        from = CopyPlace(leg.from),
+        to = CopyPlace(leg.to),
+        instruction = leg.instruction,
+        estSeconds = leg.estSeconds,
+        goldCost = leg.goldCost,
+        confidence = leg.confidence,
+        requiresDiscovered = not not leg.requiresDiscovered,
+        oneWay = not not leg.oneWay,
+        warnings = w,
+    }
+    if stayAboard or leg.stayAboard then
+        out.stayAboard = true
+        if stayAboard then
+            out.instruction = "留在船上，下一站在" .. ((leg.to and (leg.to.label or "")) or "下一码头") .. "再下船"
+            AppendWarn(out.warnings, "stay_aboard", "这是单向循环航线，请留在船上多坐一站。")
+        end
+    end
+    -- pathPoints intentionally omitted (v0.1 data does not provide them).
+    return out
+end
+
+local function Dijkstra(graph, src)
+    local dist, prev, prevEdge = {}, {}, {}
+    local seen = {}
+    dist[src] = 0
+    while true do
+        local best, bestD = nil, nil
+        local id, d
+        for id, d in pairs(dist) do
+            if not seen[id] then
+                if bestD == nil or d < bestD then
+                    best = id
+                    bestD = d
+                end
+            end
+        end
+        if best == nil then
+            break
+        end
+        seen[best] = true
+        local adj = graph.adj[best] or {}
+        local i
+        for i = 1, #adj do
+            local item = adj[i]
+            local nd = bestD + (item.edge._weight or 0)
+            if dist[item.to] == nil or nd < dist[item.to] then
+                dist[item.to] = nd
+                prev[item.to] = best
+                prevEdge[item.to] = item.edge
+            end
+        end
+    end
+    return dist, prev, prevEdge
+end
+
+local function Reconstruct(prev, prevEdge, src, dest)
+    if src == dest then
+        return {}, 0
+    end
+    if not prev[dest] then
+        return nil
+    end
+    local stack = {}
+    local cur = dest
+    while cur ~= src do
+        local e = prevEdge[cur]
+        if not e then
+            return nil
+        end
+        stack[#stack + 1] = e
+        cur = prev[cur]
+        if not cur then
+            return nil
+        end
+    end
+    local path = {}
+    local i
+    for i = #stack, 1, -1 do
+        path[#path + 1] = stack[i]
+    end
+    return path
+end
+
+local function FinalizeLegChain(path)
+    -- Mark stayAboard when two consecutive cycle-boat legs are used (skip an intermediate dock).
+    local legs = {}
+    local i
+    for i = 1, #path do
+        local stay = false
+        if i < #path then
+            local a, b = path[i], path[i + 1]
+            if a.stayAboardHint and b.stayAboardHint and a.mode == "boat" and b.mode == "boat" then
+                stay = true
+            end
+        end
+        -- Also if previous already indicated we stayed to reach this intermediate? instruction handled in CopyLeg.
+        if i > 1 then
+            local prev = path[i - 1]
+            if prev.stayAboardHint and path[i].stayAboardHint and prev.mode == "boat" then
+                -- current leg is the continuation after staying aboard; keep stayAboard on previous only.
+            end
+        end
+        legs[i] = CopyLeg(path[i], stay)
+    end
+    return legs
+end
+
+local function LegsMetrics(legs)
+    local total = 0
+    local timed = true
+    local conf = "official"
+    local warnings = {}
+    local i, j
+    for i = 1, #legs do
+        local leg = legs[i]
+        conf = worstConf(conf, leg.confidence)
+        if leg.estSeconds == nil then
+            timed = false
+        else
+            total = total + leg.estSeconds
+        end
+        for j = 1, #leg.warnings do
+            AppendWarn(warnings, leg.warnings[j].kind, leg.warnings[j].text)
+        end
+    end
+    return (timed and total or nil), conf, warnings
+end
+
+local function Permute(list)
+    local out = {}
+    local n = #list
+    local used, acc = {}, {}
+    local function rec()
+        if #acc == n then
+            local c = {}
+            local i
+            for i = 1, n do
+                c[i] = acc[i]
+            end
+            out[#out + 1] = c
+            return
+        end
+        local i
+        for i = 1, n do
+            if not used[i] then
+                used[i] = true
+                acc[#acc + 1] = list[i]
+                rec()
+                acc[#acc] = nil
+                used[i] = false
+            end
+        end
+    end
+    rec()
+    return out
+end
+
+local function NearestNeighbor(ids, matrix, originKey)
+    local left = {}
+    local i
+    for i = 1, #ids do
+        left[ids[i]] = true
+    end
+    local order = {}
+    local cur = originKey
+    while #order < #ids do
+        local best, bestC = nil, nil
+        local id
+        for i = 1, #ids do
+            id = ids[i]
+            if left[id] then
+                local cell = matrix[cur] and matrix[cur][id]
+                if cell and (bestC == nil or cell.cost < bestC) then
+                    best = id
+                    bestC = cell.cost
+                end
+            end
+        end
+        if not best then
+            return nil
+        end
+        order[#order + 1] = best
+        left[best] = nil
+        cur = best
+    end
+    return order
+end
+
+local function TourCost(order, matrix, originKey)
+    local cost = 0
+    local prev = originKey
+    local i
+    for i = 1, #order do
+        local cell = matrix[prev] and matrix[prev][order[i]]
+        if not cell then
+            return nil
+        end
+        cost = cost + cell.cost
+        prev = order[i]
+    end
+    return cost
+end
+
+local function TwoOpt(order, matrix, originKey)
+    local improved = true
+    local guard = 0
+    while improved and guard < 80 do
+        improved = false
+        guard = guard + 1
+        local i, k
+        for i = 1, #order - 1 do
+            for k = i + 1, #order do
+                local cand = {}
+                local a
+                for a = 1, i - 1 do
+                    cand[#cand + 1] = order[a]
+                end
+                for a = k, i, -1 do
+                    cand[#cand + 1] = order[a]
+                end
+                for a = k + 1, #order do
+                    cand[#cand + 1] = order[a]
+                end
+                local c0 = TourCost(order, matrix, originKey)
+                local c1 = TourCost(cand, matrix, originKey)
+                if c1 and c0 and c1 + 0.0001 < c0 then
+                    order = cand
+                    improved = true
+                end
+            end
+        end
+    end
+    return order
+end
+
+local function ExactOrder(ids, matrix, originKey)
+    if #ids == 0 then
+        return {}, 0
+    end
+    if #ids == 1 then
+        local cell = matrix[originKey] and matrix[originKey][ids[1]]
+        if not cell then
+            return nil
+        end
+        return { ids[1] }, cell.cost
+    end
+    local best, bestC = nil, nil
+    local perms = Permute(ids)
+    local p
+    for p = 1, #perms do
+        local c = TourCost(perms[p], matrix, originKey)
+        if c and (bestC == nil or c < bestC) then
+            bestC = c
+            best = perms[p]
+        end
+    end
+    if not best then
+        return nil
+    end
+    return best, bestC
+end
+
+-- Build graph edges after virtual points exist.
+local function FillStaticEdges(graph, request, profile, pack, byId, exceptionIds, discovery, mapOfNode)
+    local playerFaction = request.player.faction
+    local level = request.player.level or 1
+    local i
+
+    local function allowNode(node)
+        if not node or node.routable == false then
+            return false
+        end
+        if node.requiresClass then
+            if not request._playerClass or string.upper(request._playerClass) ~= string.upper(node.requiresClass) then
+                return false
+            end
+        end
+        if IsHardAvoidNode(node, playerFaction, exceptionIds) then
+            return false
+        end
+        return true
+    end
+
+    -- Same-zone walk among static nodes with coords.
+    local byZ = {}
+    for i = 1, #pack.nodes do
+        local n = pack.nodes[i]
+        if allowNode(n) and HasCoords(n) then
+            local z = n.zone or "?"
+            byZ[z] = byZ[z] or {}
+            byZ[z][#byZ[z] + 1] = n
+        end
+        if allowNode(n) then
+            EnsureGNode(graph, n.id, { kind = "static", node = n })
+        end
+    end
+    local z, list
+    for z, list in pairs(byZ) do
+        local a, b
+        for a = 1, #list do
+            for b = 1, #list do
+                if a ~= b then
+                    local na, nb = list[a], list[b]
+                    local resolved = { widthYards = DEFAULT_ZONE_YARDS, heightYards = DEFAULT_ZONE_YARDS }
+                    local edge = MakeWalkEdge(PlaceFromNode(na, mapOfNode[na.id]), PlaceFromNode(nb, mapOfNode[nb.id]), resolved, level)
+                    ApplyHostileWeight(edge, nb, playerFaction, profile, request)
+                    AddEdge(graph, na.id, nb.id, edge)
+                end
+            end
+        end
+    end
+
+    local function addSpec(spec, fwdGold, revGold)
+        local fromN, toN = byId[spec["from"]], byId[spec["to"]]
+        if not fromN or not toN then
+            return
+        end
+        if not allowNode(fromN) or not allowNode(toN) then
+            -- Still allow if both are exceptions? allowNode already honors exceptions.
+            return
+        end
+        if not SameFactionOrNeutral(spec.faction, playerFaction) then
+            return
+        end
+        if spec.requiresClass and (not request._playerClass or string.upper(request._playerClass) ~= string.upper(spec.requiresClass)) then
+            return
+        end
+        local s = {}
+        local k, v
+        for k, v in pairs(spec) do
+            s[k] = v
+        end
+        if spec.stayAboardHint then
+            s._cycleId = CYCLE_ID
+        end
+        s._forwardGold = fwdGold
+        local e1 = MakeTransportEdge(fromN, toN, s, mapOfNode[fromN.id], mapOfNode[toN.id], discovery, profile, request)
+        if e1 then
+            ApplyHostileWeight(e1, toN, playerFaction, profile, request)
+            AddEdge(graph, fromN.id, toN.id, e1)
+        end
+        if not spec.oneWay then
+            local s2 = {}
+            for k, v in pairs(spec) do
+                s2[k] = v
+            end
+            s2._forwardGold = revGold
+            if spec.stayAboardHint then
+                s2._cycleId = CYCLE_ID
+            end
+            local e2 = MakeTransportEdge(toN, fromN, s2, mapOfNode[toN.id], mapOfNode[fromN.id], discovery, profile, request)
+            if e2 then
+                ApplyHostileWeight(e2, fromN, playerFaction, profile, request)
+                AddEdge(graph, toN.id, fromN.id, e2)
+            end
+        end
+    end
+
+    for i = 1, #pack.flightEdges do
+        local e = pack.flightEdges[i]
+        addSpec(e, e.goldCostCopper, e.goldCostCopperReverse or e.goldCostCopper)
+    end
+    for i = 1, #pack.transitEdges do
+        addSpec(pack.transitEdges[i], nil, nil)
+    end
+    -- landNotes are transfer hints without a mesh; same-zone walk already covers
+    -- Powderfuse Port <-> Farholde Keep / Rog'mar. Cross-zone notes without
+    -- coordinates are not turned into invented edges.
+end
+
+local function ConnectVirtual(graph, virtId, place, resolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request)
+    EnsureGNode(graph, virtId, { kind = "virtual", place = place })
+    local nodes, res = NodesInMap(place.mapId, byZone, byId)
+    if resolved then
+        res = resolved
+    end
+    local i
+    for i = 1, #nodes do
+        local n = nodes[i]
+        if n.routable ~= false and not IsHardAvoidNode(n, playerFaction, exceptionIds) then
+            if not n.requiresClass or (request._playerClass and string.upper(request._playerClass) == string.upper(n.requiresClass)) then
+                local nPlace = PlaceFromNode(n, place.mapId)
+                if HasCoords(n) and place.x and place.y then
+                    local e1 = MakeWalkEdge(place, nPlace, res, level)
+                    local e2 = MakeWalkEdge(nPlace, place, res, level)
+                    ApplyHostileWeight(e1, n, playerFaction, profile, request)
+                    ApplyHostileWeight(e2, nil, playerFaction, profile, request)
+                    AddEdge(graph, virtId, n.id, e1)
+                    AddEdge(graph, n.id, virtId, e2)
+                elseif not HasCoords(n) then
+                    -- Coord-less node (e.g. Darnassus portal): short untimed walk.
+                    local e1 = MakeWalkEdge(place, nPlace, res, level, "provisional")
+                    local e2 = MakeWalkEdge(nPlace, place, res, level, "provisional")
+                    e1.estSeconds = e1.estSeconds or 30
+                    e2.estSeconds = e2.estSeconds or 30
+                    -- Still a coarse estimate for entering a city via portal endpoint.
+                    AddEdge(graph, virtId, n.id, e1)
+                    AddEdge(graph, n.id, virtId, e2)
+                end
+            end
+        end
+    end
+    -- If this virtual point is itself an exact static node (same zone + very close), also alias?
+    -- Close snap: if a static node is almost the same point, add a cheap walk (already done).
+end
+
+local function CollectMissing(request)
+    local missing = {}
+    if not request.origin or request.origin.mapId == nil or request.origin.x == nil or request.origin.y == nil then
+        missing[#missing + 1] = "origin"
+    end
+    local i
+    local stops = request.stops or {}
+    for i = 1, #stops do
+        local s = stops[i]
+        if s.mapId == nil or s.x == nil or s.y == nil then
+            missing[#missing + 1] = s.id or ("stop#" .. i)
+        end
+    end
+    return missing
+end
+
+local function Stitch(order, matrix, originKey)
+    local segments = {}
+    local prev = originKey
+    local i
+    for i = 1, #order do
+        local id = order[i]
+        local cell = matrix[prev][id]
+        local legs = FinalizeLegChain(cell.path)
+        local est, conf, warnings = LegsMetrics(legs)
+        segments[i] = {
+            fromStopId = (prev == originKey) and "origin" or prev,
+            toStopId = id,
+            estSeconds = est,
+            confidence = conf,
+            warnings = warnings,
+            legs = legs,
+        }
+        prev = id
+    end
+    return segments
+end
+
+local function TotalOf(segments, extraWarnings)
+    local total = 0
+    local timed = true
+    local warnings = extraWarnings or {}
+    local i, j
+    for i = 1, #segments do
+        if segments[i].estSeconds == nil then
+            timed = false
+        else
+            total = total + segments[i].estSeconds
+        end
+        for j = 1, #(segments[i].warnings or {}) do
+            AppendWarn(warnings, segments[i].warnings[j].kind, segments[i].warnings[j].text)
+        end
+    end
+    return (timed and total or nil), warnings
+end
+
+local function PlanOnce(request, profile)
+    local pack, byId, byZone = IndexData()
+    local rawStops = request.stops or {}
+    local nAll = #rawStops
+    if nAll == 0 then
+        return emptyResult("empty", nil, "没有停靠点。", 0)
+    end
+    if nAll > HARD_LIMIT then
+        return emptyResult("over_cap", "too_many_stops", "停靠点超过硬顶 12，请先缩范围。", nAll)
+    end
+    local origin = request.origin
+    if not origin or origin.mapId == nil or origin.x == nil or origin.y == nil then
+        return emptyResult("infeasible", "NO_PLAYER_POSITION", "读不到起点位置（origin）。", nAll)
+    end
+    local stops, missingList, allIds = {}, {}, {}
+    local mi
+    for mi = 1, nAll do
+        local s = rawStops[mi]
+        allIds[#allIds + 1] = s.id or s.stopId
+        if s.mapId == nil or s.x == nil or s.y == nil then
+            missingList[#missingList + 1] = {
+                stopId = s.id or s.stopId,
+                title = s.label or s.title,
+                reason = s.missingCoordsReason or "MISSING_COORDS",
+            }
+        else
+            stops[#stops + 1] = s
+        end
+    end
+    if #stops == 0 then
+        return emptyResult("infeasible", "missing_coords", "停靠点都缺少坐标，不会编造坐标。", nAll, {
+            missingCoords = missingList,
+            requestStopIds = allIds,
+        })
+    end
+    request._missingCoords = missingList
+    request._requestStopIds = allIds
+    local n = #stops
+    -- 9-12: planner uses approximate order (orderExact=false). The plugin
+    -- prompts before calling when allowApproximateOrder is not set.
+
+    local playerFaction = request.player.faction
+    local level = request.player.level or 1
+    local exceptionIds = {}
+    -- Mark static nodes very close to origin/stops in the same zone as exceptions (destinations).
+    local function markExceptions(mapId, x, y)
+        local nodes = NodesInMap(mapId, byZone, byId)
+        local i
+        for i = 1, #nodes do
+            local nd = nodes[i]
+            exceptionIds[nd.id] = true
+        end
+    end
+    markExceptions(request.origin.mapId, request.origin.x, request.origin.y)
+    local si
+    for si = 1, n do
+        markExceptions(stops[si].mapId, stops[si].x, stops[si].y)
+    end
+
+    local graph = NewGraph()
+    local discovery = BuildDiscovery(request, byId)
+    local mapOfNode = {}
+
+    local originKey = "origin"
+    local originPlace = { id = "origin", mapId = request.origin.mapId, x = request.origin.x, y = request.origin.y, label = "当前位置" }
+    local originResolved = Planner.ResolveMap(request.origin.mapId)
+    ConnectVirtual(graph, originKey, originPlace, originResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request)
+
+    local virtOf = {}
+    for si = 1, n do
+        local s = stops[si]
+        local vid = s.id
+        virtOf[s.id] = vid
+        local place = PlaceFromStop(s)
+        local resolved = Planner.ResolveMap(s.mapId)
+        ConnectVirtual(graph, vid, place, resolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request)
+    end
+
+    FillStaticEdges(graph, request, profile, pack, byId, exceptionIds, discovery, mapOfNode)
+
+    -- If a virtual node has no outgoing edges, the zone didn't match any transport.
+    if not graph.adj[originKey] or #graph.adj[originKey] == 0 then
+        local r = emptyResult("infeasible", "no_path", "起点所在地图无法匹配到 v0.1 交通图中的区域（可能尚未回填 uiMapId）。", n)
+        return r
+    end
+
+    local keys = { originKey }
+    for si = 1, n do
+        keys[#keys + 1] = stops[si].id
+    end
+    local matrix = {}
+    local a, b
+    for a = 1, #keys do
+        local src = keys[a]
+        local dist, prev, prevEdge = Dijkstra(graph, src)
+        matrix[src] = {}
+        for b = 1, #keys do
+            local dest = keys[b]
+            if src ~= dest then
+                local path = Reconstruct(prev, prevEdge, src, dest)
+                if path then
+                    local cost = dist[dest]
+                    matrix[src][dest] = { cost = cost, path = path }
+                end
+            end
+        end
+    end
+
+    local stopIds = {}
+    for si = 1, n do
+        stopIds[si] = stops[si].id
+    end
+    local order, orderExact
+    if n <= SOFT_LIMIT then
+        order = ExactOrder(stopIds, matrix, originKey)
+        orderExact = true
+    else
+        order = NearestNeighbor(stopIds, matrix, originKey)
+        if order then
+            order = TwoOpt(order, matrix, originKey)
+        end
+        orderExact = false
+    end
+    if not order then
+        return emptyResult("infeasible", "no_path", "在可用交通图上找不到连接这些停靠点的路径（可能被敌对区域硬限制，或缺少跨区交通数据）。", n)
+    end
+
+    -- Destination-in-hostile warnings.
+    local extra = {}
+    for si = 1, n do
+        local nodes = NodesInMap(stops[si].mapId, byZone, byId)
+        local j
+        for j = 1, #nodes do
+            local w = DestinationWarning(nodes[j], playerFaction)
+            if w then
+                AppendWarn(extra, w.kind, w.text)
+            end
+        end
+    end
+
+    local segments = Stitch(order, matrix, originKey)
+    local total, warnings = TotalOf(segments, extra)
+    if not orderExact then
+        AppendWarn(warnings, "low_confidence", "停靠点为 9–12 个，访问顺序为近似解，不是精确最优。")
+    end
+    return {
+        contractVersion = (addon.CONTRACT_VERSION or "0.1"),
+        dataVersion = "0.1.0",
+        status = "ok",
+        ok = true,
+        reason = nil,
+        message = "已规划建议路线。",
+        defaultStopLimit = SOFT_LIMIT,
+        hardStopLimit = HARD_LIMIT,
+        stopCount = request._requestStopIds and #request._requestStopIds or n,
+        orderExact = orderExact,
+        visitOrder = order,
+        segments = segments,
+        totalEstSeconds = total,
+        warnings = warnings,
+        missingCoords = request._missingCoords or {},
+        requestStopIds = request._requestStopIds or order,
+        currentLegIndex = 1,
+    }
+end
+
+local function TraitsFor(result)
+    local traits = {}
+    if result.totalEstSeconds ~= nil then
+        local m = math.floor(result.totalEstSeconds / 60)
+        local s = math.floor(result.totalEstSeconds - m * 60)
+        if m > 0 then
+            traits[#traits + 1] = string.format("预计时间约 %d 分 %d 秒", m, s)
+        else
+            traits[#traits + 1] = string.format("预计时间约 %d 秒", s)
+        end
+    else
+        traits[#traits + 1] = "部分路段无计时（不虚构飞点或船运时间）"
+    end
+    local modes, transfer = {}, 0
+    local seen = {}
+    local i, j
+    for i = 1, #result.segments do
+        local legs = result.segments[i].legs or {}
+        for j = 1, #legs do
+            local m = legs[j].mode
+            if m ~= "walk" and m ~= "ride" then
+                transfer = transfer + 1
+                if not seen[m] then
+                    seen[m] = true
+                    local label = ({ flight = "飞", boat = "船", zeppelin = "飞艇", tram = "地铁", portal = "传送门" })[m] or m
+                    modes[#modes + 1] = label
+                end
+            end
+        end
+    end
+    if #modes > 0 then
+        traits[#traits + 1] = "主要交通：" .. table.concat(modes, "、")
+    else
+        traits[#traits + 1] = "主要交通：步行或骑乘"
+    end
+    traits[#traits + 1] = "换乘 " .. tostring(transfer) .. " 次"
+    if result.orderExact then
+        traits[#traits + 1] = "精确访问顺序"
+    else
+        traits[#traits + 1] = "近似访问顺序"
+    end
+    if result.warnings and #result.warnings > 0 then
+        local kinds = {}
+        local seenk = {}
+        for i = 1, #result.warnings do
+            local k = result.warnings[i].kind
+            if not seenk[k] then
+                seenk[k] = true
+                kinds[#kinds + 1] = k
+            end
+        end
+        traits[#traits + 1] = "警告：" .. table.concat(kinds, "、")
+    end
+    return traits
+end
+
+local function Signature(result)
+    if not result or result.status ~= "ok" then
+        return nil
+    end
+    local parts = { table.concat(result.visitOrder or {}, ",") }
+    local i, j
+    for i = 1, #result.segments do
+        local legs = result.segments[i].legs or {}
+        local ms = {}
+        for j = 1, #legs do
+            ms[#ms + 1] = legs[j].mode
+            if legs[j].from and legs[j].from.id then
+                ms[#ms + 1] = legs[j].from.id
+            end
+            if legs[j].to and legs[j].to.id then
+                ms[#ms + 1] = legs[j].to.id
+            end
+        end
+        parts[#parts + 1] = table.concat(ms, "-")
+    end
+    return table.concat(parts, "|")
+end
+
+local function TimeKey(result)
+    if result.totalEstSeconds ~= nil then
+        return result.totalEstSeconds
+    end
+    -- Prefer fewer untimed legs when seconds are missing.
+    local untimed, i, j = 0
+    for i = 1, #result.segments do
+        if result.segments[i].estSeconds == nil then
+            untimed = untimed + 1
+        end
+        local legs = result.segments[i].legs or {}
+        for j = 1, #legs do
+            if legs[j].estSeconds == nil and legs[j].mode ~= "walk" and legs[j].mode ~= "ride" then
+                untimed = untimed + 0
+            end
+        end
+    end
+    return 1000000 + untimed
+end
+
+local function MapSource(kind, source)
+    if source then
+        return source
+    end
+    if kind == "quest_progress" then
+        return "quest_objective"
+    end
+    if kind == "map_point" then
+        return "user"
+    end
+    return kind
+end
+
+function Planner.NormalizeRequest(raw)
+    raw = raw or {}
+    local player = raw.player or {}
+    local faction = player.faction
+    if type(faction) == "string" then
+        faction = string.lower(faction)
+    end
+    local origin = raw.origin
+    if not origin and (player.mapId or player.uiMapID) then
+        origin = { mapId = player.mapId or player.uiMapID, x = player.x, y = player.y }
+    end
+    local stops = {}
+    local list = raw.stops or {}
+    local i
+    for i = 1, #list do
+        local s = list[i]
+        stops[i] = {
+            id = s.id or s.stopId,
+            source = MapSource(s.kind, s.source),
+            questId = s.questId or s.questID,
+            mapId = s.mapId or s.uiMapID,
+            x = s.x,
+            y = s.y,
+            label = s.label or s.title,
+            hasOfficialCoords = s.hasOfficialCoords,
+            missingCoordsReason = s.missingCoordsReason,
+        }
+    end
+    local allow = raw.allowApproximateOrder
+    if allow == nil and raw.options then
+        allow = raw.options.allowApproximateOrder
+    end
+    local avoidHostile = player.avoidHostilePlayers
+    if avoidHostile == nil and raw.options then
+        avoidHostile = raw.options.avoidHostilePlayers
+    end
+    return {
+        contractVersion = raw.contractVersion or (addon.CONTRACT_VERSION or "0.1"),
+        requestedAt = raw.requestedAt,
+        origin = origin,
+        player = {
+            faction = faction,
+            level = player.level,
+            classToken = player.classToken,
+            discoveredTaxiNodes = player.discoveredTaxiNodes,
+            ruleSet = player.ruleSet or "normal",
+            avoidHostilePlayers = not not avoidHostile,
+            bindLocation = player.bindLocation,
+        },
+        stops = stops,
+        taxi = raw.taxi,
+        options = raw.options,
+        allowApproximateOrder = allow,
+        _taxiSnapshot = raw.taxi or raw._taxiSnapshot,
+        _playerClass = player.classToken or raw._playerClass,
+    }
+end
+
+local function KindFromMode(mode)
+    if mode == "flight" then
+        return "taxi"
+    end
+    if mode == "ride" then
+        return "walk"
+    end
+    if mode == "zeppelin" then
+        return "boat"
+    end
+    return mode
+end
+
+local function ProjectLegs(result)
+    local flat = {}
+    local segs = result.segments or {}
+    local i, j, idx
+    idx = 0
+    for i = 1, #segs do
+        local legs = segs[i].legs or {}
+        for j = 1, #legs do
+            local leg = legs[j]
+            idx = idx + 1
+            local to = leg.to or {}
+            leg.kind = KindFromMode(leg.mode)
+            leg.detail = leg.instruction
+            leg.label = to.label or leg.label
+            leg.uiMapID = to.mapId
+            leg.x = to.x
+            leg.y = to.y
+            leg.fromStopId = segs[i].fromStopId
+            leg.toStopId = segs[i].toStopId
+            leg.canSetWaypoint = (to.mapId ~= nil and to.x ~= nil and to.y ~= nil)
+            leg.legIndex = idx
+            if leg.stayAboard and not leg.warning then
+                leg.warning = "请留在船上多坐一站。"
+            end
+            flat[#flat + 1] = leg
+        end
+    end
+    result.legs = flat
+    -- Compatibility placeholder only; display layer must derive the current
+    -- segment from visitOrder and player position, not this field.
+    result.currentLegIndex = 1
+    return result
+end
+
+function Planner.Plan(request, profileName)
+    local profiles = {
+        fastest = { name = "fastest", transferPenalty = 0, boatPenalty = 0, hostilePenalty = 0 },
+        fewer_transfers = { name = "fewer_transfers", transferPenalty = 380, boatPenalty = 260, hostilePenalty = 0 },
+        avoid_hostile = { name = "avoid_hostile", transferPenalty = 0, boatPenalty = 0, hostilePenalty = 850 },
+    }
+    local profile = profiles[profileName or "fastest"] or profiles.fastest
+    local req = Planner.NormalizeRequest(request)
+    local result = PlanOnce(req, profile)
+    return ProjectLegs(result)
+end
+
+function Planner.PlanBundle(request)
+    request = Planner.NormalizeRequest(request)
+    local n = request.stops and #request.stops or 0
+    local specs = {
+        { id = "alt1", title = "最快（时间最可比）", profile = "fastest" },
+        { id = "alt2", title = "少坐船或少换乘", profile = "fewer_transfers" },
+        { id = "alt3", title = "更躲开敌对区域", profile = "avoid_hostile" },
+    }
+    local alts, seen = {}, {}
+    local i
+    for i = 1, #specs do
+        local result = Planner.Plan(request, specs[i].profile)
+        if result.status == "ok" then
+            local sig = Signature(result)
+            if sig and not seen[sig] then
+                seen[sig] = true
+                alts[#alts + 1] = {
+                    id = "alt" .. tostring(#alts + 1),
+                    title = specs[i].title,
+                    traits = TraitsFor(result),
+                    totalEstSeconds = result.totalEstSeconds,
+                    result = result,
+                }
+            end
+        elseif #alts == 0 and i == 1 then
+            -- First profile failed: return that failure as primary, no fake alts.
+            return { primary = result, alternatives = {}, needsApproximateConfirmation = false }
+        end
+    end
+    if #alts == 0 then
+        local failed = Planner.Plan(request, "fastest")
+        return { primary = failed, alternatives = {}, needsApproximateConfirmation = false }
+    end
+    -- Prefer the comparable-time winner as primary (already first if ok).
+    -- Re-number ids in insertion order.
+    for i = 1, #alts do
+        alts[i].id = "alt" .. tostring(i)
+    end
+    return {
+        primary = alts[1].result,
+        alternatives = alts,
+        needsApproximateConfirmation = false,
+    }
+end
+
+-- Display-layer helpers (not part of RouteResult).
+function Planner.DeriveProgress(result, playerPos)
+    -- Returns stops statuses and current segment index (1-based) from visitOrder + position.
+    local stops = {}
+    if not result or not result.visitOrder then
+        return stops, nil
+    end
+    local currentIdx = 1
+    if result.status == "ok" and #result.visitOrder > 0 then
+        currentIdx = 1
+        if playerPos and playerPos.mapId and playerPos.x and playerPos.y then
+            local i
+            local firstUnreached = 1
+            for i = 1, #result.visitOrder do
+                -- Find the matching segment end place.
+                local seg = result.segments[i]
+                local reached = false
+                if seg then
+                    local last = seg.legs and seg.legs[#seg.legs]
+                    local p = last and last.to or nil
+                    if p and p.mapId == playerPos.mapId and p.x and p.y then
+                        local dx, dy = p.x - playerPos.x, p.y - playerPos.y
+                        if math.sqrt(dx * dx + dy * dy) <= ARRIVE_EPS then
+                            reached = true
+                        end
+                    end
+                end
+                if reached then
+                    firstUnreached = i + 1
+                end
+            end
+            if firstUnreached > #result.visitOrder then
+                currentIdx = #result.visitOrder
+            else
+                currentIdx = firstUnreached
+            end
+        end
+    end
+    local i
+    for i = 1, #result.visitOrder do
+        local status
+        if result.status ~= "ok" then
+            status = "pending"
+        elseif i < currentIdx then
+            status = "visited"
+        elseif i == currentIdx then
+            status = "current"
+        else
+            status = "pending"
+        end
+        local label = ({ visited = "已过", current = "当前", pending = "未到" })[status]
+        stops[i] = { id = result.visitOrder[i], status = status, statusLabel = label, visitIndex = i }
+    end
+    local currentSegment = nil
+    if result.segments and result.segments[currentIdx] then
+        currentSegment = result.segments[currentIdx]
+    end
+    return stops, currentIdx, currentSegment
+end
+
+if addon.RouteData and addon.RouteData.RegisterPlanner then
+    addon.RouteData.RegisterPlanner(Planner.Plan)
+end
+
+return Planner

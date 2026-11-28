@@ -1,1 +1,144 @@
-# wow_wayorder
+# Wayorder（航线）
+
+《魔兽世界：无限》（WoW Forever）的免费、开源、不混淆 Lua 插件。根据玩家选择的停靠点（待交任务、进行中任务或地图自定义点），在地图上显示建议路线与访问顺序。玩家自己走路、自己点飞点和坐船。
+
+当前版本：**0.1.0**。插件发出的 `RouteRequest` 使用已定稿 `0.1` 字段名。规划器用静态交通数据 v0.1 给出最多三条真正不同的建议路线；玩家查看预计时间和特点后选用一条。没有停靠点、缺坐标或超硬顶时返回明确失败原因，不会编造访问顺序。
+
+许可为 MIT（见 `LICENSE`），**尚待团队最终确认**。
+
+## 安装方法
+
+1. 在战网桌面应用中选中「魔兽世界：无限」，打开旁边的设置，选择「在资源管理器中显示」（或等价项），进入游戏目录。
+2. 把整个 `Wayorder` 文件夹放到：
+
+   `World of Warcraft\_forever_\Interface\AddOns\Wayorder\`
+
+   目录名必须是 `Wayorder`，并与 `Wayorder.toc` 同名。不要放到 `_retail_` 或 `_classic_*`。
+3. 若还没有 `Interface\AddOns`，请先创建这两层文件夹。
+4. **改 TOC 或新增文件后需要完全重启客户端**；只改已有 `.lua` 时可用 `/reload`。
+5. 在角色选择或游戏内的插件列表中启用 Wayorder（中文标题：**航线**）。
+
+本插件 TOC 为 `Interface: 16001`，并声明 `AllowLoadGameType: forever`、`ExcludeLoadGameType: standard, classic`。
+
+## 命令
+
+只注册 **`/wayorder`**，没有短别名，避免与其他插件冲突。
+
+| 命令 | 作用 |
+| --- | --- |
+| `/wayorder` 或 `/wayorder help` | 帮助与当前状态 |
+| `/wayorder list` | 列出待交任务（`ReadyForTurnIn` / `IsComplete`） |
+| `/wayorder list all` | 列出待交和进行中任务 |
+| `/wayorder add <序号或任务ID>` | 把任务加入停靠点。序号相对最近一次 `list` |
+| `/wayorder addhere` | 把当前角色位置加为地图点（读不到坐标则失败，不编造） |
+| `/wayorder addpin` | 把当前官方用户路点加为地图自定义点 |
+| `/wayorder remove <序号或stopId>` | 移除一个停靠点 |
+| `/wayorder stops` | 查看已选停靠点（`>` 为当前焦点） |
+| `/wayorder clearstops` | 清空停靠点 |
+| `/wayorder route` | 规划最多三条建议路线，打印每条的预计时间和特点 |
+| `/wayorder route confirm` | 停靠点为 9–12 时，确认使用近似访问顺序后再规划 |
+| `/wayorder pick 1`（或 2、3） | 选用其中一条，并按当前段设置官方路点 |
+| `/wayorder set [序号]` | 将焦点（或指定序号）设为官方用户路点 |
+| `/wayorder clear` | 清除官方用户路点 |
+| `/wayorder toggle` | 一键开关显示（偏离不会强制拉回路点） |
+| `/wayorder ui` | 打开/关闭最小调试窗 |
+| `/wayorder status` | 版本、客户端接口号、停靠点、规划器与 GameRule 检查 |
+| `/wayorder dumpids` | 回填：当前 uiMapID、C_TaxiMap 节点 ID、规则集探测值 |
+| `/wayorder avoidpvp [on/off]` | 开关 `player.avoidHostilePlayers`（更躲开敌对区域） |
+
+默认从待交任务多选起步，可再添加进行中目标和地图点。默认上限 **8**，硬顶 **12**。9–12 个停靠时，`/wayorder route` 会先提示缩范围；确认后用 `/wayorder route confirm` 按近似访问顺序规划。达到 12 则拒绝再加。第一阶段不会自动把区内所有可接任务塞进路线。飞行、船运、传送不报时刻；若有无法计时路段，预计时间会标明「含无法计时路段」，不会虚构飞点或船班时间。
+
+## 能做 / 不能做
+
+**能做**
+
+- 读取 Forever 官方任务日志与官方任务路点（`C_QuestLog`）。没有 `GetNextWaypoint` 返回时如实说明「无官方坐标」，不编造。
+- 多停靠点选择，并向路线适配器提交 `RouteRequest`（含选择顺序、玩家位置、只读飞点快照）。
+- 消费 `RouteResult` 中的 `status`、`visitOrder`、`segments[].legs`（含 `mode`、`confidence`、`warnings`）。`provisional` 路段可供界面降低不透明度并标注。
+- `/wayorder route` 最多给出三条真正不同的路线（最快、少换乘/少坐船、更躲开敌对），列出预计时间和特点，由玩家用 `/wayorder pick` 选用。只有一条合理走法时只返回一条，不造近似重复路线。
+- 没有规划器、缺少坐标或超过硬顶时给出机器可读 + 中文原因。
+- 在 `CanSetUserWaypointOnMap` 为真时调用 `C_Map.SetUserWaypoint` 打官方路点；并尝试任务超级追踪。若用户路点超级追踪无法确认，会明确说明，不报假成功。
+- 只读 `C_TaxiMap` 飞点（地图节点；若正在飞行管理员界面，附加可达状态）。
+- 为界面提供只读展示快照：目的地选择、按 visitOrder 推导的停靠状态（未到/当前/已过）、大地图全程 `segments[].legs`、小地图仅当前段、备选路线、一键开关、偏离不强制拉回。
+
+**不能做 / 不会做**
+
+- 不代替玩家走路、起飞、乘船、上下坐骑或使用炉石/物品，不自动接交任务。
+- 路线规划由 `RouteData/Planner.lua` 在启动时注册；插件侧负责组请求、展示快照和三选一，不另起一套规划器。
+- 不做 1–60 练级指南，不做地形级步行路网，不把飞行坐骑算进时间估算。
+- 不调用未证实的 `C_Navigation`。
+- 不付费解锁，不混淆代码，不读写内存，不使用非官方接口。
+
+## 模块职责
+
+| 路径 | 职责 |
+| --- | --- |
+| `Core/` | 常量、工具、中文文案、`/wayorder` 与事件、一键开关 |
+| `QuestLog/` | `C_QuestLog` 读取；待交判定；官方路点 |
+| `Destinations/` | 停靠点选择与 8/12 上限 |
+| `Waypoints/` | 官方用户路点与 `C_SuperTrack` |
+| `Arrow/` | 朝向数据（实例内或机密值时隐藏） |
+| `Taxi/` | `C_TaxiMap` 只读快照 |
+| `RouteData/` | 已定稿 `0.1` 字段约定、静态交通数据 v0.1 与规划器 |
+| `UI/` | 界面只读快照 + 最小调试窗 |
+
+规划器已在 `RouteData/Planner.lua` 启动时调用 `Wayorder.RouteData.RegisterPlanner` 完成注册。完整字段见 `RouteData/Contract.lua`。
+
+界面组读取 `Wayorder.UI.GetDisplayState()`，或用 `Wayorder.Util.Register("DISPLAY_UPDATED", fn)` 监听更新。请不要在界面里另行调用一套路点 API，以免两套路点逻辑。
+
+## 接口约定（0.1 已定稿）
+
+第一阶段对接标准为合约 `0.1`，完整注释见 `RouteData/Contract.lua`。规划器同时接受第一刀的 `0.1-provisional` 请求字段，便于过渡。
+
+### RouteRequest
+
+- `contractVersion`, `requestedAt`（可选）
+- `origin`：`mapId`, `x`, `y`（C_Map 0–1；也可从 `player.uiMapID/x/y` 读取）
+- `player`：`faction`, `level`, 可选 `classToken` / `discoveredTaxiNodes` / `ruleSet` / `avoidHostilePlayers`；`bindLocation` 第一阶段不用（炉石留到第二阶段）
+- `stops[]`：`id`, `source`（`quest_turnin` / `quest_objective` / `user`）, `questId`, `mapId`, `x`, `y`, `label`, `hasOfficialCoords`, `missingCoordsReason`
+- 兼容别名：`stopId`→`id`，`kind`（`quest_progress`→`quest_objective`，`map_point`→`user`），`questID`，`uiMapID`，`title`
+- `taxi`：只读 `C_TaxiMap` 快照（`nodes` / `atFlightMaster` / `reachable`）
+- `options`：`defaultStopLimit`（8）, `hardStopLimit`（12）, `allowApproximateOrder`, `avoidHostileTaxi`（敌对飞点始终硬躲开）
+
+### RouteResult
+
+- `status`：`ok` / `empty` / `over_cap` / `infeasible`；同时提供 `ok` / `reason` / `message` 供当前插件读取
+- `defaultStopLimit`, `hardStopLimit`, `stopCount`, `orderExact`
+- `infeasibleReason`：`no_path` / `hostile_block` / `missing_coords` / `too_many_stops`
+- `requestStopIds[]`, `missingCoords[]`（缺坐标的停靠点；有坐标的仍会规划）
+- `visitOrder[]`：规划器计算的访问顺序（失败时为空，插件不编造）
+- `segments[]`：`fromStopId`, `toStopId`, `estSeconds`（第一阶段通常为空）, `confidence`, `warnings`, `legs[]`
+- 路段 `mode`：`walk` / `ride` / `flight` / `boat` / `zeppelin` / `tram` / `portal`（第一阶段不输出炉石）
+- `legs[]`：把 `segments[].legs` 展平，供当前展示快照使用；`kind` 仅为兼容投影（`flight`→`taxi` 等）
+- `totalEstSeconds`, 行程级 `warnings`
+- **不**把 `currentStopIndex` / `currentLegIndex` 写入正式合约；展示层按 `visitOrder` 和玩家位置推导。规划器可能临时填 `currentLegIndex = 1`，仅兼容当前快照，不作准。
+
+规划失败原因还包括 `NO_STOPS`、`MISSING_COORDS`、`NO_PLAYER_POSITION`、`NO_PATH`、`STOP_LIMIT_EXCEEDED`。路点模块自身仍可能返回 `CANNOT_SET_ON_MAP`、`SET_FAILED`、`NO_OFFICIAL_WAYPOINT`、`WAYPOINT_SET_SUPERTRACK_UNCONFIRMED`。
+
+### 界面展示快照（`GetDisplayState`）
+
+- `enabled`：一键开关
+- `destinations[]`：目的地选择（含是否焦点、是否有坐标）
+- `stopLimit`：当前数量与上下限
+- `status`, `visitOrder`, `segments`：与定稿 `RouteResult` 一致；大地图请消费 `worldMapRoute.segments[].legs`（含 `mode`、`confidence`、`warnings`、`estSeconds`）
+- `stops[]`：展示层按 `visitOrder` 和玩家位置推导的 `status` / `statusLabel`（未到 / 当前 / 已过）
+- `worldMapRoute`：全程 `visitOrder` + `segments`
+- `minimap.currentSegment`：仅当前段（由 visitOrder + 玩家位置推导，不以 `currentLegIndex` 为准）
+- `alternatives[]` / `selectedId`：最多三条备选；`pick` 切换后地图数据随所选结果更新
+- `waypoint`：官方路点是否设置成功、超级追踪是否确认
+- `arrow`：可见性、朝向/偏离，或 `hiddenReason`（`INSTANCE` / `SECRET` / `NO_TARGET` 等）
+- `route`：当前选用的 RouteResult
+- `offRoute.forceReroute = false`：偏离不强制拉回
+
+## 实机请留意
+
+- `GetPlayerFacing` 与部分地图坐标在副本/战场等实例内不可用，自定义箭头会隐藏，仍可使用官方路点（若该地图允许）。
+- Forever 继承机密值机制：不能对不可读数值做运算。箭头在这种情况下隐藏。
+- 客户端 GameRule 中可能存在关闭超级追踪或世界地图钉的开关；`/wayorder status` 会尝试打印检查结果，需以实机为准。
+- 用户路点超级追踪若在实机上无效，插件只会报告「未得到确认」，地图路点成功时仍算设点成功。
+
+## 下一步
+
+- 界面组按 `segments[].legs` 与 `mode` / `confidence` / `stops.status` 做正式大地图和小地图呈现；`provisional` 路段降低不透明度并标注。当前段已由展示层从 `visitOrder` 和玩家位置推导。
+- 实机用 `/wayorder dumpids` 回填：`C_TaxiMap` 节点 ID、规则集返回值、新区域（河湾林地、远霍尔德、火药熔港等）的 `uiMapID`，以及个别飞点坐标核对。
+- 第一阶段不含泽风岛飞艇、炉石和职业传送，也不含地形级步行路网。

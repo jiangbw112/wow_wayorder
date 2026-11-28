@@ -1,0 +1,194 @@
+-- Wayorder: read-only display snapshot for the UI team.
+-- World map consumes the selected result's segments[].legs.
+-- Minimap draws only the current segment, derived from visitOrder + player
+-- position. RouteResult.currentLegIndex is a planner placeholder and is
+-- not authoritative. Presentation belongs to the UI team; this module
+-- does not draw the world map.
+local addonName, addon = ...
+
+addon.UI = addon.UI or {}
+local UI = addon.UI
+
+local STATUS_LABEL = { visited = "已过", current = "当前", pending = "未到" }
+
+local function StopLookup(destinations)
+    local byId = {}
+    local i
+    for i = 1, #destinations do
+        local s = destinations[i]
+        if s.id then
+            byId[s.id] = s
+        end
+    end
+    return byId
+end
+
+local function PlayerPos()
+    local pos = addon.Util.GetPlayerMapPosition()
+    if not pos or pos.x == nil or pos.y == nil then
+        return nil
+    end
+    return { mapId = pos.uiMapID or pos.mapId, x = pos.x, y = pos.y }
+end
+
+local function EnrichStops(derived, destinations, visitOrder)
+    local byId = StopLookup(destinations)
+    local out = {}
+    local i
+    local src = derived or {}
+    if #src == 0 and visitOrder then
+        for i = 1, #visitOrder do
+            src[i] = { id = visitOrder[i], status = "pending", statusLabel = "未到", visitIndex = i }
+        end
+    end
+    for i = 1, #src do
+        local d = src[i]
+        local meta = byId[d.id] or {}
+        out[i] = {
+            id = d.id,
+            status = d.status or "pending",
+            statusLabel = d.statusLabel or STATUS_LABEL[d.status or "pending"] or "未到",
+            visitIndex = d.visitIndex or i,
+            source = meta.source,
+            questId = meta.questId,
+            mapId = meta.mapId,
+            x = meta.x,
+            y = meta.y,
+            label = meta.label,
+            hasOfficialCoords = not not meta.hasOfficialCoords,
+            missingCoordsReason = meta.missingCoordsReason,
+        }
+    end
+    return out
+end
+
+local function FirstSettable(segment)
+    if not segment or not segment.legs then
+        return nil
+    end
+    local j
+    -- Prefer the segment destination so the official pin points at the next stop.
+    for j = #segment.legs, 1, -1 do
+        local leg = segment.legs[j]
+        if leg.canSetWaypoint then
+            return leg
+        end
+    end
+    return nil
+end
+
+function UI.GetDisplayState()
+    local rawStops = addon.Destinations.GetStops()
+    local focus = addon.Destinations.GetFocus()
+    local result, selectedAlt = addon.RouteData.GetSelectedResult()
+    local bundle = addon.RouteData.GetLastBundle()
+    local wp = addon.Waypoints.GetLastResult() or {}
+
+    local destinations = {}
+    local i
+    for i = 1, #rawStops do
+        local s = rawStops[i]
+        local id = s.id or s.stopId
+        destinations[i] = {
+            index = i,
+            id = id,
+            source = s.source or s.kind,
+            label = s.label or s.title,
+            questId = s.questId or s.questID,
+            mapId = s.mapId or s.uiMapID,
+            x = s.x,
+            y = s.y,
+            hasOfficialCoords = not not s.hasOfficialCoords,
+            missingCoordsReason = s.missingCoordsReason,
+            isFocus = (focus and (focus.id or focus.stopId) == id) or false,
+        }
+    end
+
+    local visitOrder = {}
+    local segments = {}
+    local status
+    local derivedStops, currentIdx, currentSegment
+    if result then
+        status = result.status
+        visitOrder = result.visitOrder or {}
+        segments = result.segments or {}
+        if addon.Planner and addon.Planner.DeriveProgress then
+            derivedStops, currentIdx, currentSegment = addon.Planner.DeriveProgress(result, PlayerPos())
+        end
+    end
+    local stops = EnrichStops(derivedStops, destinations, visitOrder)
+
+    local currentWaypoint = FirstSettable(currentSegment)
+    local arrowTarget = nil
+    if currentWaypoint then
+        arrowTarget = {
+            mapId = currentWaypoint.uiMapID or (currentWaypoint.to and currentWaypoint.to.mapId),
+            uiMapID = currentWaypoint.uiMapID or (currentWaypoint.to and currentWaypoint.to.mapId),
+            x = currentWaypoint.x or (currentWaypoint.to and currentWaypoint.to.x),
+            y = currentWaypoint.y or (currentWaypoint.to and currentWaypoint.to.y),
+        }
+    elseif focus and focus.hasOfficialCoords then
+        arrowTarget = focus
+    end
+    local arrow = addon.Arrow.Update(arrowTarget)
+
+    local alternatives = {}
+    if bundle and bundle.alternatives then
+        for i = 1, #bundle.alternatives do
+            local a = bundle.alternatives[i]
+            alternatives[i] = {
+                id = a.id,
+                title = a.title,
+                traits = a.traits or {},
+                totalEstSeconds = a.totalEstSeconds,
+                selected = (a.id == addon.RouteData.GetSelectedId()),
+            }
+        end
+    end
+
+    return {
+        contractVersion = "0.1",
+        enabled = addon.GetEnabled and addon.GetEnabled() or true,
+        status = status,
+        visitOrder = visitOrder,
+        segments = segments,
+        stops = stops,
+        destinations = destinations,
+        stopLimit = {
+            count = #rawStops,
+            defaultLimit = addon.SOFT_STOP_LIMIT,
+            hardLimit = addon.HARD_STOP_LIMIT,
+        },
+        worldMapRoute = {
+            visitOrder = visitOrder,
+            segments = segments,
+        },
+        minimap = {
+            currentSegment = currentSegment,
+            currentStopId = currentSegment and currentSegment.toStopId or (stops[currentIdx or 1] and stops[currentIdx or 1].id) or (focus and (focus.id or focus.stopId)) or nil,
+        },
+        alternatives = alternatives,
+        selectedId = addon.RouteData.GetSelectedId(),
+        selectedTitle = selectedAlt and selectedAlt.title or nil,
+        needsApproximateConfirmation = bundle and bundle.needsApproximateConfirmation or false,
+        waypoint = {
+            hasUserWaypoint = addon.Waypoints.HasUserWaypoint(),
+            ok = wp.ok,
+            reason = wp.reason,
+            message = wp.message,
+            superTrackConfirmed = wp.superTrackConfirmed,
+        },
+        arrow = {
+            visible = not not arrow.visible,
+            heading = arrow.heading,
+            facing = arrow.facing,
+            deviation = arrow.deviation,
+            hiddenReason = arrow.hiddenReason,
+        },
+        route = result,
+        offRoute = {
+            detected = nil,
+            forceReroute = false,
+        },
+    }
+end
