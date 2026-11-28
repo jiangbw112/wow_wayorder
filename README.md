@@ -2,7 +2,7 @@
 
 《魔兽世界：无限》（WoW Forever）的免费、开源、不混淆 Lua 插件。根据玩家选择的停靠点（待交任务、进行中任务或地图自定义点），在地图上显示建议路线与访问顺序。玩家自己走路、自己点飞点和坐船。
 
-当前版本：**0.1.0**。插件发出的 `RouteRequest` 使用已定稿 `0.1` 字段名。规划器用静态交通数据 v0.1 给出最多三条真正不同的建议路线；玩家查看预计时间和特点后选用一条。没有停靠点、缺坐标或超硬顶时返回明确失败原因，不会编造访问顺序。
+当前版本：**0.1.1**。插件发出的 `RouteRequest` 使用已定稿 `0.1` 字段名。规划器用静态交通数据 v0.1 给出最多三条真正不同的建议路线；玩家查看预计时间和特点后选用一条。没有停靠点、缺坐标或超硬顶时返回明确失败原因，不会编造访问顺序。
 
 许可为 MIT（见 `LICENSE`），**尚待团队最终确认**。
 
@@ -26,7 +26,8 @@
 
 | 命令 | 作用 |
 | --- | --- |
-| `/wayorder` 或 `/wayorder help` | 帮助与当前状态 |
+| `/wayorder` | 打开世界地图与航线面板 |
+| `/wayorder help` | 帮助与当前状态 |
 | `/wayorder list` | 列出待交任务（`ReadyForTurnIn` / `IsComplete`） |
 | `/wayorder list all` | 列出待交和进行中任务 |
 | `/wayorder add <序号或任务ID>` | 把任务加入停靠点。序号相对最近一次 `list` |
@@ -41,7 +42,7 @@
 | `/wayorder set [序号]` | 将焦点（或指定序号）设为官方用户路点 |
 | `/wayorder clear` | 清除官方用户路点 |
 | `/wayorder toggle` | 一键开关显示（偏离不会强制拉回路点） |
-| `/wayorder ui` | 打开/关闭最小调试窗 |
+| `/wayorder ui` | 打开/关闭正式航线面板（同时打开世界地图） |
 | `/wayorder status` | 版本、客户端接口号、停靠点、规划器与 GameRule 检查 |
 | `/wayorder dumpids` | 回填：当前 uiMapID、C_TaxiMap 节点 ID、规则集探测值 |
 | `/wayorder avoidpvp [on/off]` | 开关 `player.avoidHostilePlayers`（更躲开敌对区域） |
@@ -80,11 +81,11 @@
 | `Arrow/` | 朝向数据（实例内或机密值时隐藏） |
 | `Taxi/` | `C_TaxiMap` 只读快照 |
 | `RouteData/` | 已定稿 `0.1` 字段约定、静态交通数据 v0.1 与规划器 |
-| `UI/` | 界面只读快照 + 最小调试窗 |
+| `UI/` | 只读展示快照、正式航线面板、大地图全程覆盖与小地图当前段 |
 
 规划器已在 `RouteData/Planner.lua` 启动时调用 `Wayorder.RouteData.RegisterPlanner` 完成注册。完整字段见 `RouteData/Contract.lua`。
 
-界面组读取 `Wayorder.UI.GetDisplayState()`，或用 `Wayorder.Util.Register("DISPLAY_UPDATED", fn)` 监听更新。请不要在界面里另行调用一套路点 API，以免两套路点逻辑。
+玩家界面读取 `Wayorder.UI.GetDisplayState()`，并用 `Wayorder.Util.Register("DISPLAY_UPDATED", fn)` 刷新面板与地图覆盖。选中备选路线后走与 `/wayorder pick` 同一套 `Wayorder.RouteData.Pick` 和 `Wayorder.Waypoints.SetToCurrentSegment`，不另写一套路点 API。
 
 ## 接口约定（0.1 已定稿）
 
@@ -151,8 +152,21 @@
 - 客户端 GameRule 中可能存在关闭超级追踪或世界地图钉的开关；`/wayorder status` 会尝试打印检查结果，需以实机为准。
 - 用户路点超级追踪若在实机上无效，插件只会报告「未得到确认」，地图路点成功时仍算设点成功。
 
+## 玩家界面（0.1.1）
+
+`/wayorder` 会打开世界地图和「Wayorder 航线 · 停靠点」面板。在面板里可以：
+
+- 勾选待交任务（打开且尚无停靠时默认勾选有可读坐标的待交任务（官方优先，可选 Questie 回退）），再加进行中目标、地图选点或当前位置
+- 一键规划；9–12 个停靠需先确认近似顺序；第 13 个会被拒绝
+- 当快照给出 2–3 条真正不同的备选时，在面板里点选（调用 `Wayorder.RouteData.Pick`，并按新的当前段设置官方路点）
+- 用「航线 显示中 / 已隐藏」开关图层；关闭后收起路线、编号、提示和由 Wayorder 写入的官方路点，仍记住停靠与进度
+
+大地图画出当前选中路线的全程 `worldMapRoute.segments[].legs`（线型由 `leg.mode` 与 `confidence` 决定；`provisional` 降低不透明度）。小地图只画 `minimap.currentSegment`。偏离路线只提示，可点「重新规划」，不强制拉回。
+
+命令仍可用作备用，但不再是唯一用法。
+
 ## 下一步
 
-- 界面组按 `segments[].legs` 与 `mode` / `confidence` / `stops.status` 做正式大地图和小地图呈现；`provisional` 路段降低不透明度并标注。当前段已由展示层从 `visitOrder` 和玩家位置推导。
+- 实机核对大地图投影、小地图缩放旋转、提示条锚点，以及官方路点与任务超级追踪的优先级。
 - 实机用 `/wayorder dumpids` 回填：`C_TaxiMap` 节点 ID、规则集返回值、新区域（河湾林地、远霍尔德、火药熔港等）的 `uiMapID`，以及个别飞点坐标核对。
 - 第一阶段不含泽风岛飞艇、炉石和职业传送，也不含地形级步行路网。

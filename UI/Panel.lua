@@ -1,0 +1,507 @@
+-- Wayorder: player-facing destination and route panel.
+-- Docked to the world map. Commands remain as a fallback; this is the
+-- primary way to pick stops, plan, choose an alternative, and toggle the layer.
+local addonName, addon = ...
+addon.UI = addon.UI or {}
+local UI = addon.UI
+local L = addon.L
+
+local panel
+local title
+local subtitle
+local toggleChip
+local countLabel
+local messageLabel
+local scroll
+local scrollChild
+local rows = {}
+local planButton
+local replanButton
+local confirmButton
+local addPinButton
+local addHereButton
+local clearButton
+local altHeader
+local altButtons = {}
+local suppressPrefill = false
+local pendingHardMessage = false
+
+local ROW_HEIGHT = 24
+local PANEL_WIDTH = 360
+
+local function SetChipLabel(state)
+    if not toggleChip then
+        return
+    end
+    if state and state.enabled then
+        toggleChip.label:SetText(L.UI_LAYER_ON)
+    else
+        toggleChip.label:SetText(L.UI_LAYER_OFF)
+    end
+end
+
+local function EnsurePanel()
+    if panel then
+        return panel
+    end
+    UI.EnsureWorldMapLoaded()
+    local parent = WorldMapFrame or UIParent
+    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
+    panel = CreateFrame("Frame", "WayorderPanel", parent, template)
+    panel:SetWidth(PANEL_WIDTH)
+    panel:SetFrameStrata("HIGH")
+    panel:SetToplevel(true)
+    panel:EnableMouse(true)
+    panel:SetMovable(true)
+    panel:RegisterForDrag("LeftButton")
+    panel:SetScript("OnDragStart", panel.StartMoving)
+    panel:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+    end)
+    UI.Draw.ApplyBackdrop(panel, 0.07, 0.08, 0.10, 0.94, 0.38, 0.45, 0.52, 0.95)
+
+    title = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    title:SetPoint("TOPLEFT", 16, -14)
+    title:SetText(L.UI_TITLE)
+
+    local close = CreateFrame("Button", nil, panel, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 0, 0)
+    close:SetScript("OnClick", function()
+        panel:Hide()
+    end)
+
+    toggleChip = CreateFrame("Button", nil, panel, template)
+    toggleChip:SetSize(118, 22)
+    toggleChip:SetPoint("TOPRIGHT", close, "BOTTOMLEFT", -8, -2)
+    UI.Draw.ApplyBackdrop(toggleChip, 0.10, 0.12, 0.14, 0.95, 0.40, 0.48, 0.55, 0.95)
+    toggleChip.label = toggleChip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    toggleChip.label:SetPoint("CENTER")
+    toggleChip:SetScript("OnClick", function()
+        addon.SetEnabled(not addon.GetEnabled(), { silent = true })
+    end)
+
+    subtitle = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    subtitle:SetPoint("TOPLEFT", 16, -38)
+    subtitle:SetPoint("RIGHT", -16, 0)
+    subtitle:SetJustifyH("LEFT")
+    subtitle:SetText(L.UI_SUBTITLE)
+
+    addPinButton = UI.Draw.NewButton(panel, L.UI_ADD_PIN, 164, 22, function()
+        UI.AddMapPin()
+    end)
+    addPinButton:SetPoint("TOPLEFT", 16, -62)
+
+    addHereButton = UI.Draw.NewButton(panel, L.UI_ADD_HERE, 164, 22, function()
+        UI.AddHere()
+    end)
+    addHereButton:SetPoint("LEFT", addPinButton, "RIGHT", 6, 0)
+
+    scroll = CreateFrame("ScrollFrame", "WayorderPanelScroll", panel, "UIPanelScrollFrameTemplate")
+    scroll:SetPoint("TOPLEFT", 12, -92)
+    scroll:SetPoint("BOTTOMRIGHT", -36, 168)
+    scrollChild = CreateFrame("Frame", "WayorderPanelScrollChild", scroll)
+    scrollChild:SetWidth(PANEL_WIDTH - 48)
+    scrollChild:SetHeight(1)
+    scroll:SetScrollChild(scrollChild)
+
+    countLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    countLabel:SetPoint("BOTTOMLEFT", 16, 146)
+    countLabel:SetPoint("RIGHT", -16, 0)
+    countLabel:SetJustifyH("LEFT")
+
+    messageLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    messageLabel:SetPoint("BOTTOMLEFT", 16, 110)
+    messageLabel:SetPoint("RIGHT", -16, 0)
+    messageLabel:SetJustifyH("LEFT")
+    messageLabel:SetTextColor(0.95, 0.80, 0.35)
+    if messageLabel.SetWordWrap then
+        messageLabel:SetWordWrap(true)
+    end
+
+    planButton = UI.Draw.NewButton(panel, L.UI_PLAN, 110, 24, function()
+        UI.PlanRoute()
+    end)
+    planButton:SetPoint("BOTTOMLEFT", 16, 80)
+
+    replanButton = UI.Draw.NewButton(panel, L.UI_REPLAN, 110, 24, function()
+        UI.ReplanRemaining()
+    end)
+    replanButton:SetPoint("LEFT", planButton, "RIGHT", 6, 0)
+
+    confirmButton = UI.Draw.NewButton(panel, L.UI_CONFIRM_PLAN, 220, 24, function()
+        UI.PlanRoute({ confirm = true })
+    end)
+    confirmButton:SetPoint("BOTTOMLEFT", 16, 80)
+    confirmButton:Hide()
+
+    clearButton = UI.Draw.NewButton(panel, L.UI_CLEAR_STOPS, 80, 24, function()
+        suppressPrefill = true
+        addon.Destinations.Clear()
+    end)
+    clearButton:SetPoint("BOTTOMRIGHT", -16, 80)
+
+    altHeader = panel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    altHeader:SetPoint("BOTTOMLEFT", 16, 58)
+    altHeader:SetText(L.UI_ALTERNATIVES)
+    altHeader:Hide()
+
+    local i
+    for i = 1, 3 do
+        local idx = i
+        local b = CreateFrame("Button", nil, panel, template)
+        b:SetSize(108, 50)
+        if i == 1 then
+            b:SetPoint("BOTTOMLEFT", 16, 8)
+        else
+            b:SetPoint("LEFT", altButtons[i - 1], "RIGHT", 6, 0)
+        end
+        UI.Draw.ApplyBackdrop(b, 0.10, 0.12, 0.14, 0.95, 0.40, 0.48, 0.55, 0.90)
+        b.title = b:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        b.title:SetPoint("TOPLEFT", 6, -6)
+        b.title:SetPoint("TOPRIGHT", -6, -6)
+        b.title:SetJustifyH("LEFT")
+        b.meta = b:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        b.meta:SetPoint("TOPLEFT", b.title, "BOTTOMLEFT", 0, -2)
+        b.meta:SetPoint("BOTTOMRIGHT", -6, 4)
+        b.meta:SetJustifyH("LEFT")
+        b.meta:SetJustifyV("TOP")
+        b:SetScript("OnClick", function()
+            UI.PickAlternative(idx)
+        end)
+        b:Hide()
+        altButtons[i] = b
+    end
+
+    panel:Hide()
+    panel:SetScript("OnShow", function()
+        UI.LayoutPanel()
+        UI.RefreshPanel()
+    end)
+    return panel
+end
+
+function UI.LayoutPanel()
+    EnsurePanel()
+    panel:ClearAllPoints()
+    local anchor = WorldMapFrame
+    if anchor and anchor:IsShown() then
+        local right = anchor:GetRight()
+        local screen = (UIParent and UIParent:GetRight()) or right
+        if right and screen and (right + PANEL_WIDTH + 16) <= screen then
+            panel:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 8, 0)
+            panel:SetPoint("BOTTOMLEFT", anchor, "BOTTOMRIGHT", 8, 0)
+        else
+            local topOffset = -48
+            panel:SetPoint("TOPRIGHT", anchor.ScrollContainer or anchor, "TOPRIGHT", -12, topOffset)
+            panel:SetPoint("BOTTOMRIGHT", anchor.ScrollContainer or anchor, "BOTTOMRIGHT", -12, 16)
+        end
+    else
+        panel:SetPoint("RIGHT", UIParent, "RIGHT", -40, 0)
+        panel:SetHeight(520)
+    end
+end
+
+local function AcquireRow(index)
+    local row = rows[index]
+    if row then
+        return row
+    end
+    row = CreateFrame("Frame", nil, scrollChild)
+    row:SetSize(scrollChild:GetWidth(), ROW_HEIGHT)
+    row.check = CreateFrame("CheckButton", nil, row, "UICheckButtonTemplate")
+    row.check:SetSize(20, 20)
+    row.check:SetPoint("LEFT", 0, 0)
+    row.check:SetScript("OnClick", function(self)
+        if row.onToggle then
+            row.onToggle(self:GetChecked())
+        end
+    end)
+    row.text = row:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    row.text:SetPoint("LEFT", row.check, "RIGHT", 4, 0)
+    row.text:SetPoint("RIGHT", 0, 0)
+    row.text:SetJustifyH("LEFT")
+    if row.text.SetWordWrap then
+        row.text:SetWordWrap(false)
+    end
+    rows[index] = row
+    return row
+end
+
+local function SelectedQuestIds()
+    local ids = {}
+    local stops = addon.Destinations.GetStops()
+    local i
+    for i = 1, #stops do
+        local q = stops[i].questId or stops[i].questID
+        if q then
+            ids[q] = stops[i].id or stops[i].stopId
+        end
+    end
+    return ids
+end
+
+local function TryAddQuest(entry)
+    pendingHardMessage = false
+    local ok, reason = addon.Destinations.AddQuestEntry(entry)
+    if not ok and reason == "HARD_LIMIT" then
+        pendingHardMessage = true
+    end
+    return ok, reason
+end
+
+local function BuildRows()
+    local items = {}
+    local quests = addon.QuestLog.Enumerate()
+    local selected = SelectedQuestIds()
+    local i
+    -- Turn-ins first, then in-progress, matching the visual selector.
+    local function push(entry)
+        items[#items + 1] = {
+            kind = "quest",
+            entry = entry,
+            checked = selected[entry.questID] ~= nil,
+            disabled = not addon.Util.HasReadableCoords(entry),
+        }
+    end
+    for i = 1, #quests do
+        if quests[i].isTurnIn then
+            push(quests[i])
+        end
+    end
+    for i = 1, #quests do
+        if not quests[i].isTurnIn then
+            push(quests[i])
+        end
+    end
+    local stops = addon.Destinations.GetStops()
+    for i = 1, #stops do
+        local s = stops[i]
+        local source = s.source or s.kind
+        if source == "user" or source == "map_point" or s.kind == addon.KIND_MAP_POINT then
+            items[#items + 1] = {
+                kind = "user",
+                stop = s,
+                checked = true,
+                disabled = false,
+            }
+        end
+    end
+    return items
+end
+
+local function RenderRows()
+    local items = BuildRows()
+    local i
+    for i = 1, #items do
+        local item = items[i]
+        local row = AcquireRow(i)
+        row:ClearAllPoints()
+        row:SetPoint("TOPLEFT", 0, -((i - 1) * ROW_HEIGHT))
+        row:SetPoint("RIGHT", 0, 0)
+        row:Show()
+        if item.kind == "quest" then
+            local e = item.entry
+            local src = e.isTurnIn and L.UI_SOURCE_TURNIN or L.UI_SOURCE_OBJECTIVE
+            local text = src .. "  ·  " .. (e.title or ("任务 " .. tostring(e.questID)))
+            if not addon.Util.HasReadableCoords(e) then
+                text = text .. "  ·  " .. L.UI_NO_MISSING_COORDS
+            elseif e.coordSource == "questie" then
+                text = text .. "  ·  " .. addon.Util.FormatCoords(e)
+            end
+            row.text:SetText(text)
+            if addon.Util.HasReadableCoords(e) then
+                row.text:SetTextColor(0.92, 0.93, 0.95)
+            else
+                row.text:SetTextColor(0.62, 0.64, 0.66)
+            end
+            row.check:SetChecked(item.checked)
+            if item.disabled then
+                row.check:Disable()
+            else
+                row.check:Enable()
+            end
+            row.onToggle = function(checked)
+                if checked then
+                    TryAddQuest(e)
+                else
+                    local stopId = "quest:" .. tostring(e.questID)
+                    addon.Destinations.Remove(stopId)
+                end
+            end
+        else
+            local s = item.stop
+            row.text:SetText(L.UI_SOURCE_USER .. "  ·  " .. (s.label or s.title or s.id or s.stopId))
+            row.text:SetTextColor(0.92, 0.93, 0.95)
+            row.check:Enable()
+            row.check:SetChecked(true)
+            row.onToggle = function(checked)
+                if not checked then
+                    addon.Destinations.Remove(s.id or s.stopId)
+                end
+            end
+        end
+    end
+    for i = #items + 1, #rows do
+        rows[i]:Hide()
+        rows[i].onToggle = nil
+    end
+    scrollChild:SetHeight(math.max(1, #items * ROW_HEIGHT))
+    return items
+end
+
+local function StyleAltButton(button, alt, selected)
+    local style = UI.Draw.ProfileStyle(alt.profile)
+    local fillA = selected and 0.28 or 0.10
+    if button.SetBackdropColor then
+        button:SetBackdropColor(style.r * fillA * 2, style.g * fillA * 2, style.b * fillA * 2, 0.95)
+        button:SetBackdropBorderColor(style.r, style.g, style.b, selected and 1 or 0.7)
+    end
+    local titleText = alt.title or UI.Draw.ProfileLabel(alt.profile)
+    if selected then
+        titleText = titleText .. "  ·  " .. L.UI_SELECTED
+    end
+    button.title:SetText(titleText)
+    local bits = { UI.Draw.FormatAltDuration(alt.totalEstSeconds) }
+    if alt.traits and #alt.traits > 0 then
+        bits[#bits + 1] = table.concat(alt.traits, "；")
+    end
+    button.meta:SetText(table.concat(bits, "\n"))
+end
+
+local function RefreshAlternatives(state)
+    local alts = state.alternatives or {}
+    -- Only show a choice when two or more truly distinct routes exist.
+    local show = state.status == "ok" and #alts >= 2
+    if altHeader then
+        if show then
+            altHeader:Show()
+        else
+            altHeader:Hide()
+        end
+    end
+    local i
+    for i = 1, 3 do
+        local b = altButtons[i]
+        if show and alts[i] then
+            b:Show()
+            StyleAltButton(b, alts[i], alts[i].selected or alts[i].id == state.selectedId)
+        else
+            b:Hide()
+        end
+    end
+end
+
+local function StatusMessage(state)
+    if pendingHardMessage then
+        return L.UI_HARD_HINT
+    end
+    if state.needsApproximateConfirmation then
+        return string.format(L.UI_NEED_CONFIRM, state.stopLimit.count)
+    end
+    if state.stopLimit.count == state.stopLimit.defaultLimit then
+        return L.UI_SOFT_HINT
+    end
+    local status = state.status
+    local route = state.route
+    if status == "over_cap" then
+        return (route and (route.message or route.infeasibleMessage)) or L.UI_STATUS_OVER_CAP
+    end
+    if status == "infeasible" then
+        local text = (route and (route.message or route.infeasibleMessage)) or L.UI_STATUS_INFEASIBLE
+        if (not text or text == "") and route and route.infeasibleReason then
+            text = L.UI_STATUS_INFEASIBLE .. "（" .. tostring(route.infeasibleReason) .. "）"
+        end
+        return text
+    end
+    if status == "empty" then
+        return (route and route.message) or L.UI_STATUS_EMPTY
+    end
+    if status == "ok" then
+        local bits = {}
+        if state.selectedTitle then
+            bits[#bits + 1] = state.selectedTitle
+        end
+        bits[#bits + 1] = UI.Draw.FormatDuration(route and route.totalEstSeconds)
+        return table.concat(bits, "  ·  ")
+    end
+    if state.stopLimit.count == 0 then
+        return L.UI_NO_STOPS_HINT
+    end
+    return ""
+end
+
+function UI.PrefillTurnInsIfEmpty()
+    if suppressPrefill then
+        return
+    end
+    if addon.Destinations.Count() > 0 then
+        return
+    end
+    local turnIns = addon.QuestLog.GetTurnIns()
+    local i
+    for i = 1, #turnIns do
+        if addon.Util.HasReadableCoords(turnIns[i]) then
+            if addon.Destinations.Count() >= addon.SOFT_STOP_LIMIT then
+                break
+            end
+            addon.Destinations.AddQuestEntry(turnIns[i])
+        end
+    end
+end
+
+function UI.RefreshPanel()
+    if not panel or not panel:IsShown() then
+        SetChipLabel(UI.GetDisplayState())
+        return
+    end
+    local state = UI.GetDisplayState()
+    SetChipLabel(state)
+    local items = RenderRows()
+    countLabel:SetText(string.format(L.UI_STOP_COUNT, state.stopLimit.count, state.stopLimit.defaultLimit, state.stopLimit.hardLimit))
+    if #items == 0 then
+        messageLabel:SetText(L.UI_EMPTY_QUESTS)
+    else
+        messageLabel:SetText(StatusMessage(state))
+    end
+    -- Show the confirm control when the planner is blocked on 9–12 stops.
+    if state.needsApproximateConfirmation then
+        planButton:Hide()
+        replanButton:Hide()
+        confirmButton:Show()
+    else
+        confirmButton:Hide()
+        planButton:Show()
+        replanButton:Show()
+    end
+    RefreshAlternatives(state)
+end
+
+function UI.ShowPanel()
+    EnsurePanel()
+    if WorldMapFrame and panel:GetParent() ~= WorldMapFrame then
+        panel:SetParent(WorldMapFrame)
+    end
+    UI.PrefillTurnInsIfEmpty()
+    UI.LayoutPanel()
+    panel:Show()
+    UI.RefreshPanel()
+end
+
+function UI.HidePanel()
+    if panel then
+        panel:Hide()
+    end
+end
+
+function UI.TogglePanel()
+    EnsurePanel()
+    if panel:IsShown() then
+        UI.HidePanel()
+    else
+        UI.ShowPanel()
+    end
+end
+
+function UI.IsPanelShown()
+    return panel and panel:IsShown()
+end
