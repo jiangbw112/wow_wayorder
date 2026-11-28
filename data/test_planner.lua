@@ -740,6 +740,276 @@ check("enemy capital bind: no hearth", not hasMode(modes, "hearth"), table.conca
 check("enemy capital bind: explained", warningText(r):find("硬躲开", 1, true) or warningText(r):find("敌对", 1, true), warningText(r))
 check("enemy capital bind: reason", r.hearth and r.hearth.reason == "hard_avoid", r.hearth and r.hearth.reason)
 
+-- ---------------------------------------------------------------------------
+-- Multi-stop tour and obvious detours
+-- ---------------------------------------------------------------------------
+local function containsId(list, id)
+    local i
+    for i = 1, #(list or {}) do
+        if list[i] == id then return true end
+    end
+    return false
+end
+
+local function detourById(result, id)
+    local i
+    for i = 1, #(result.detourStops or {}) do
+        if result.detourStops[i].id == id then
+            return result.detourStops[i]
+        end
+    end
+    return nil
+end
+
+local function hasReason(rec, reason)
+    if not rec then return false end
+    if rec.reason == reason then return true end
+    local i
+    for i = 1, #(rec.reasons or {}) do
+        if rec.reasons[i] == reason then return true end
+    end
+    return false
+end
+
+local TRANSPORT_NODE_IDS = {
+    stormwind = true, stormwind_harbor = true, auberdine = true,
+    ruttheran_village = true, darnassus = true, ironforge = true,
+    menethil_harbor = true, southshore_dock = true,
+}
+
+-- 1. Every checked stop with coords is in visitOrder (none dropped).
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.20, y = 0.20 },
+    player = { faction = "alliance", level = 20 },
+    stops = {
+        { id = "map:a", source = "user", label = "A", mapId = 1453, x = 0.25, y = 0.22 },
+        { id = "map:b", source = "user", label = "B", mapId = 1453, x = 0.70, y = 0.70 },
+        { id = "map:c", source = "user", label = "C", mapId = 1453, x = 0.30, y = 0.55 },
+        { id = "quest:missing", source = "quest_turnin", label = "无坐标", hasOfficialCoords = false, missingCoordsReason = "NO_OFFICIAL_WAYPOINT" },
+    },
+})
+check("multi-stop ok", r.ok == true, tostring(r.status) .. " " .. tostring(r.message))
+check("multi-stop keeps every coord target", r.visitOrder and #r.visitOrder == 3
+    and containsId(r.visitOrder, "map:a")
+    and containsId(r.visitOrder, "map:b")
+    and containsId(r.visitOrder, "map:c"), table.concat(r.visitOrder or {}, ","))
+check("multi-stop does not invent missing stop", not containsId(r.visitOrder, "quest:missing"))
+check("multi-stop lists missingCoords", r.missingCoords and #r.missingCoords == 1)
+
+-- 2. Flight/dock nodes are legs, not required visitOrder stops.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "quest:darn", source = "quest_turnin", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 10, name = "Rut'theran Village", uiMapID = 1438, x = 0.584, y = 0.940, isUndiscovered = false },
+            { nodeID = 11, name = "Auberdine", uiMapID = 1439, x = 0.364, y = 0.456, isUndiscovered = false },
+        },
+    },
+})
+local leaked = false
+local i
+for i = 1, #(r.visitOrder or {}) do
+    if TRANSPORT_NODE_IDS[r.visitOrder[i]] then leaked = true end
+end
+check("transport nodes not in visitOrder", r.ok and #r.visitOrder == 1 and r.visitOrder[1] == "quest:darn" and not leaked, table.concat(r.visitOrder or {}, ","))
+local usedTransport = false
+for i = 1, #(r.legs or {}) do
+    if r.legs[i].mode == "boat" or r.legs[i].mode == "portal" or r.legs[i].mode == "flight" then
+        usedTransport = true
+    end
+end
+check("transport still appears on legs", usedTransport)
+
+-- 8. 0.1 main fields still present and mean the same.
+check("0.1 status field", r.status == "ok")
+check("0.1 visitOrder field", type(r.visitOrder) == "table")
+check("0.1 segments and legs", r.segments and r.segments[1] and r.segments[1].legs and #r.segments[1].legs >= 1)
+check("0.1 mode and confidence", r.segments[1].legs[1].mode and r.segments[1].legs[1].confidence)
+check("0.1 contractVersion", r.contractVersion == "0.1")
+
+-- 6. Single-target tours are never marked as detours.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "map:cathedral", source = "user", label = "教堂区", mapId = 1453, x = 0.52, y = 0.55 } },
+})
+check("single-stop no detourStops", r.ok and r.detourStops and #r.detourStops == 0, r.detourStops and #r.detourStops)
+check("single-stop isDetour false", r.segments and r.segments[1] and r.segments[1].isDetour == false)
+
+-- 5. A tight same-map cluster is not flagged (uniqueness guard / not distinctive).
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.40, y = 0.40 },
+    player = { faction = "alliance", level = 10 },
+    stops = {
+        { id = "map:p1", source = "user", label = "近1", mapId = 1453, x = 0.42, y = 0.41 },
+        { id = "map:p2", source = "user", label = "近2", mapId = 1453, x = 0.43, y = 0.42 },
+        { id = "map:p3", source = "user", label = "近3", mapId = 1453, x = 0.41, y = 0.43 },
+    },
+})
+check("tight cluster keeps all stops", r.ok and #r.visitOrder == 3, table.concat(r.visitOrder or {}, ","))
+check("tight cluster not marked as detours", r.detourStops and #r.detourStops == 0, r.detourStops and #r.detourStops)
+
+-- 3 + 7. Two close Stormwind stops + one far Darnassus: far stop is a cost
+-- detour, stays in visitOrder, uses internal cost, does not invent seconds.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = {
+        { id = "map:sw1", source = "user", label = "教堂区", mapId = 1453, x = 0.52, y = 0.55 },
+        { id = "map:sw2", source = "user", label = "贸易区", mapId = 1453, x = 0.58, y = 0.62 },
+        { id = "quest:darn", source = "quest_turnin", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 },
+    },
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 10, name = "Rut'theran Village", uiMapID = 1438, x = 0.584, y = 0.940, isUndiscovered = false },
+            { nodeID = 11, name = "Auberdine", uiMapID = 1439, x = 0.364, y = 0.456, isUndiscovered = false },
+        },
+    },
+})
+print("  sw-sw-darn visit=" .. table.concat(r.visitOrder or {}, ",") .. " detours=" .. tostring(r.detourStops and #r.detourStops) .. " totalEst=" .. tostring(r.totalEstSeconds))
+check("cost-detour keeps all three", r.ok and #r.visitOrder == 3
+    and containsId(r.visitOrder, "map:sw1")
+    and containsId(r.visitOrder, "map:sw2")
+    and containsId(r.visitOrder, "quest:darn"), table.concat(r.visitOrder or {}, ","))
+local darnDetour = detourById(r, "quest:darn")
+check("far stop marked cost_increase", darnDetour and hasReason(darnDetour, "cost_increase"), darnDetour and (darnDetour.reason .. " " .. table.concat(darnDetour.reasons or {}, ",")))
+check("near stops not marked", detourById(r, "map:sw1") == nil and detourById(r, "map:sw2") == nil)
+check("detour uses internal cost not invented seconds", darnDetour and darnDetour.costUnit == "internal" and type(darnDetour.extraInternalCost) == "number" and darnDetour.extraEstSeconds == nil, darnDetour and tostring(darnDetour.costUnit) .. " " .. tostring(darnDetour.extraInternalCost))
+check("cost ratio meets 20%", darnDetour and type(darnDetour.costRatio) == "number" and darnDetour.costRatio + 1e-9 >= addon.Planner.DetourCostRatio(), darnDetour and tostring(darnDetour.costRatio))
+check("untimed trip does not invent totalEstSeconds from internal cost", r.totalEstSeconds == nil, tostring(r.totalEstSeconds))
+check("internalTourCost is internal only", r.internalTourCost and r.internalCostUnit == "internal")
+
+local markedIncoming, markedLeg = false, false
+for i = 1, #(r.segments or {}) do
+    local seg = r.segments[i]
+    if seg.toStopId == "quest:darn" or seg.fromStopId == "quest:darn" then
+        if seg.isDetour then markedIncoming = true end
+        local j
+        for j = 1, #(seg.legs or {}) do
+            if seg.legs[j].isDetour then markedLeg = true end
+        end
+    end
+end
+check("isDetour on segment arriving/leaving detour stop", markedIncoming)
+check("isDetour on legs of that segment", markedLeg)
+
+-- Each profile computes its own detour list.
+b = addon.Planner.PlanBundle({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = {
+        { id = "map:sw1", source = "user", label = "教堂区", mapId = 1453, x = 0.52, y = 0.55 },
+        { id = "map:sw2", source = "user", label = "贸易区", mapId = 1453, x = 0.58, y = 0.62 },
+        { id = "quest:darn", source = "quest_turnin", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 },
+    },
+})
+check("bundle detours computed per result", b.alternatives and #b.alternatives >= 1)
+for i = 1, #(b.alternatives or {}) do
+    local alt = b.alternatives[i]
+    check("bundle alt " .. i .. " has detourStops", alt.result and type(alt.result.detourStops) == "table")
+    check("bundle alt " .. i .. " keeps all stops", alt.result and #(alt.result.visitOrder or {}) == 3)
+end
+
+-- 4 + 5 (threshold). Synthetic EvaluateDetours: geographic reversal, and
+-- cost just below / at the 20% threshold.
+local function unitMatrix(ids)
+    local m, a, b = {}, nil, nil
+    for a = 1, #ids do
+        m[ids[a]] = {}
+        for b = 1, #ids do
+            if a ~= b then
+                m[ids[a]][ids[b]] = { cost = 1 }
+            end
+        end
+    end
+    return m
+end
+
+local origin = { mapId = 1453 }
+local geoStops = {
+    { id = "ek1", mapId = 1453, label = "暴风城" },
+    { id = "kalim", mapId = 1457, label = "达纳苏斯" },
+    { id = "ek2", mapId = 1455, label = "铁炉堡" },
+}
+local geoOrder = { "ek1", "kalim", "ek2" }
+local geoDets = addon.Planner.EvaluateDetours(geoOrder, unitMatrix({ "origin", "ek1", "kalim", "ek2" }), "origin", origin, geoStops, 3)
+local kalimRec
+for i = 1, #geoDets do
+    if geoDets[i].id == "kalim" then kalimRec = geoDets[i] end
+end
+-- Unit costs would make every stop pass 20%; uniqueness guard must suppress
+-- cost_increase, leaving the geographic mark on the Kalimdor stop.
+local costOnKalim = kalimRec and hasReason(kalimRec, "cost_increase")
+local costOnOthers = false
+for i = 1, #geoDets do
+    if geoDets[i].id ~= "kalim" and hasReason(geoDets[i], "cost_increase") then
+        costOnOthers = true
+    end
+end
+check("continent reversal marked on mid-continent hop", kalimRec and hasReason(kalimRec, "continent_reversal"), kalimRec and table.concat(kalimRec.reasons or {}, ","))
+check("continent reversal still in list (not dropped)", kalimRec ~= nil)
+check("even unit costs do not flag cost_increase", not costOnKalim and not costOnOthers)
+
+local zoneStops = {
+    { id = "sw1", mapId = 1453, label = "城内1" },
+    { id = "elwynn", mapId = 1429, label = "闪金镇" },
+    { id = "sw2", mapId = 1453, label = "城内2" },
+}
+local zoneDets = addon.Planner.EvaluateDetours({ "sw1", "elwynn", "sw2" }, unitMatrix({ "origin", "sw1", "elwynn", "sw2" }), "origin", { mapId = 1453 }, zoneStops, 3)
+local elw
+for i = 1, #zoneDets do
+    if zoneDets[i].id == "elwynn" then elw = zoneDets[i] end
+end
+check("zone reversal marked", elw and hasReason(elw, "zone_reversal"), elw and table.concat(elw.reasons or {}, ","))
+check("zone reversal is not dropped", elw ~= nil)
+
+-- Cost just below vs at 20%, only the far stop can be unique.
+local function setCost(m, a, b, c)
+    m[a][b] = { cost = c }
+    m[b][a] = { cost = c }
+end
+
+local threshStops = {
+    { id = "near1", mapId = 1453, label = "近1" },
+    { id = "near2", mapId = 1453, label = "近2" },
+    { id = "far", mapId = 1453, label = "稍远" },
+}
+-- Remaining without far: origin-near1-near2 = 50+50 = 100.
+-- Full with far last: 100 + extra. 19 < 20, 20 == 20.
+local mBelow = {}
+local ids = { "origin", "near1", "near2", "far" }
+local u
+for u = 1, #ids do
+    mBelow[ids[u]] = {}
+end
+setCost(mBelow, "origin", "near1", 50)
+setCost(mBelow, "origin", "near2", 90)
+setCost(mBelow, "near1", "near2", 50)
+setCost(mBelow, "near1", "far", 60)
+setCost(mBelow, "near2", "far", 19)
+setCost(mBelow, "origin", "far", 100)
+local below = addon.Planner.EvaluateDetours({ "near1", "near2", "far" }, mBelow, "origin", { mapId = 1453 }, threshStops, 119)
+check("below 20% not marked", detourById({ detourStops = below }, "far") == nil, below[1] and (below[1].id .. " " .. tostring(below[1].costRatio)))
+
+local mAt = {}
+for u = 1, #ids do
+    mAt[ids[u]] = {}
+end
+setCost(mAt, "origin", "near1", 50)
+setCost(mAt, "origin", "near2", 90)
+setCost(mAt, "near1", "near2", 50)
+setCost(mAt, "near1", "far", 60)
+setCost(mAt, "near2", "far", 20)
+setCost(mAt, "origin", "far", 100)
+local at = addon.Planner.EvaluateDetours({ "near1", "near2", "far" }, mAt, "origin", { mapId = 1453 }, threshStops, 120)
+local farRec = detourById({ detourStops = at }, "far")
+check("at 20% marked cost_increase", farRec and hasReason(farRec, "cost_increase") and farRec.costRatio and farRec.costRatio + 1e-12 >= 0.20, farRec and tostring(farRec.costRatio))
+check("threshold case keeps the stop in the evaluation list", farRec ~= nil)
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)

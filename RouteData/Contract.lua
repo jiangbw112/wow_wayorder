@@ -105,7 +105,8 @@ RouteResult
       estSeconds  = number or nil,      -- Phase 1 pack has no travel times; usually nil
       confidence  = "official" | "client" | "provisional",
       warnings    = { string, ... },    -- danger_zone | hostile_nearby | pvp_zone |
-                                        -- low_confidence | untimed | stay_aboard | undiscovered_taxi
+                                        -- low_confidence | untimed | stay_aboard | undiscovered_taxi | detour
+      isDetour    = boolean or nil,     -- incremental; see Detours below
       legs = {
         {
           mode               = "walk" | "ride" | "flight" | "boat" | "zeppelin" | "tram" | "portal" | "hearth",
@@ -118,6 +119,7 @@ RouteResult
           requiresDiscovered = boolean,
           oneWay             = boolean,
           stayAboard         = boolean or nil,
+          isDetour           = boolean or nil,  -- incremental; same meaning as the parent segment
           warnings           = { string, ... },
           -- compatibility / pin fields for the current display snapshot:
           kind, label, detail, fromStopId, toStopId,
@@ -129,6 +131,9 @@ RouteResult
   legs            = { ... },            -- flattened segments[].legs, for the current UI snapshot
   totalEstSeconds = number or nil,      -- nil if any leg is untimed (Phase 1 default)
   warnings        = { string, ... },    -- trip-level
+  detourStops     = { ... },            -- incremental; see Detours below. Empty when none.
+  internalTourCost = number or nil,     -- incremental; internal graph weight of the tour
+  internalCostUnit = "internal" or nil, -- not official travel seconds
 }
 
 kind is a compatibility projection of mode for the first-slice snapshot only:
@@ -182,6 +187,74 @@ Flight discovery:
   taxi snapshot (matched by name to the static pack; the pack does not
   invent C_TaxiMap numeric IDs). Walking to an undiscovered flight master
   to learn it is allowed; flying from or to that node is not.
+
+Detours (Phase 1 incremental; does not change 0.1 main fields):
+  Planning is one open tour of every checked stop that has coordinates
+  (delivery-style). visitOrder must contain all of those stops; stops that
+  lack coordinates stay in missingCoords and are skipped, never silently
+  dropped if they have coords. Flight masters, docks, boats, portals and
+  other transport nodes appear only on legs, never as required visitOrder
+  stops. The start is the player's current position; the tour does not
+  return to the start.
+
+  After the all-stop tour is chosen, each RouteResult (including every
+  RouteBundle alternative, because each profile has its own costs) may
+  mark obvious detours. A marked stop stays in visitOrder; the flag is
+  only for the UI.
+
+  A single-stop tour never has a detour (there is no leave-one-out
+  remainder).
+
+  Cost rule (v0, internal weights, never invented seconds):
+    For each stop T, re-solve the tour of the remaining stops with the
+    same pairwise matrix. extraInternalCost = fullTourCost - remainingCost.
+    T is a candidate for reason "cost_increase" when remainingCost > 0
+    and extraInternalCost >= 0.20 * remainingCost. The 20% threshold is
+    the v0 default: large enough to mean "obvious" (a fifth of the rest
+    of the trip) without only catching extreme outliers. Because v0.1
+    static data usually leaves totalEstSeconds nil, this comparison uses
+    the planner's internal graph weight, not official travel time.
+    extraInternalCost is reported in that same internal unit (costUnit =
+    "internal") and must not be copied into estSeconds.
+
+    Uniqueness guard (calibration, not a change of 20%): if every stop
+    in the tour would independently pass the 20% test, the trip is evenly
+    composed (removing any hop is a large fraction of a short remainder)
+    and none is a distinctive cost detour. In that case no stop gets
+    reason "cost_increase". If only a subset pass, those stops are marked.
+    A far last stop that uniquely adds >= 20% on top of the other targets
+    is marked: it is out of the way of the rest, even if visited last.
+
+  Cross-zone / cross-continent reversal (testable, using the chosen
+  visitOrder plus the origin):
+    Index 0 is the origin; indices 1..n are visitOrder. Stop T at index k
+    has zone_reversal when there exist i < k < j such that mapId(i) and
+    mapId(j) are non-nil and equal, and mapId(k) is non-nil and different
+    (left a zone and later returned to it for another selected stop, or
+    returned to the origin's zone for a later stop).
+    It has continent_reversal when the same pattern holds for known
+    continents (eastern_kingdoms / kalimdor, from ResolveMap). If a
+    continent is unknown for any of the three points, that triple does
+    not count as continent_reversal.
+    These geographic reasons still apply when the uniqueness guard
+    suppresses cost_increase.
+
+  RouteResult.detourStops[] (order follows visitOrder):
+    id, label,
+    reason  = "cost_increase" | "zone_reversal" | "continent_reversal"
+              (primary: continent_reversal, then zone_reversal, then
+              cost_increase),
+    reasons = { ... }  -- all that apply, same enum
+    extraInternalCost, remainingInternalCost, costRatio  -- numbers or nil
+    costUnit = "internal" or nil   -- omitted when cost fields are nil
+    Never invent extraEstSeconds / official seconds.
+
+  isDetour is set on both layers:
+    segments[i].isDetour = true when the segment arrives at a detour
+    stop (toStopId) or leaves one (fromStopId) toward the next stop.
+    Every leg of such a segment also has isDetour = true. Other
+    segments/legs of an ok result have isDetour = false. This is the
+    stretch the UI should highlight for that detour.
 
 currentStopIndex and currentLegIndex are NOT part of this contract. The
 display layer should derive the current stop/leg from visitOrder and the

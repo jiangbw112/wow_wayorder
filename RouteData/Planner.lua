@@ -20,6 +20,11 @@ local ARRIVE_EPS = 0.04
 -- as an internal ranking cost. Loading-screen time is not invented and is
 -- never copied into estSeconds / totalEstSeconds.
 local HEARTH_CAST_SECONDS = 10
+-- A stop is a cost-increase detour when adding it back to the remaining
+-- tour raises internal cost by at least this fraction of the remaining tour.
+-- See EvaluateDetours: the 20% threshold is unchanged; a uniqueness guard
+-- prevents every stop on an even short tour from being flagged.
+local DETOUR_COST_RATIO = 0.20
 
 local mapInfoOverride = {}
 local zoneToMapId = {}
@@ -726,6 +731,7 @@ local function emptyResult(status, reason, message, stopCount, extra)
         legs = {},
         totalEstSeconds = nil,
         warnings = {},
+        detourStops = {},
         currentLegIndex = 1,
     }
     if extra then
@@ -1434,6 +1440,32 @@ local function HearthSummary(hearth)
     }
 end
 
+local function OrderTour(matrix, originKey, stopIds)
+    local n = #stopIds
+    if n == 0 then
+        return { order = {}, orderExact = true, cost = 0 }
+    end
+    local order, orderExact
+    if n <= SOFT_LIMIT then
+        order = ExactOrder(stopIds, matrix, originKey)
+        orderExact = true
+    else
+        order = NearestNeighbor(stopIds, matrix, originKey)
+        if order then
+            order = TwoOpt(order, matrix, originKey)
+        end
+        orderExact = false
+    end
+    if not order then
+        return nil
+    end
+    return {
+        order = order,
+        orderExact = orderExact,
+        cost = TourCost(order, matrix, originKey),
+    }
+end
+
 local function SolveTour(graph, originKey, stopIds, n)
     local keys = { originKey }
     local si
@@ -1456,26 +1488,195 @@ local function SolveTour(graph, originKey, stopIds, n)
             end
         end
     end
-    local order, orderExact
-    if n <= SOFT_LIMIT then
-        order = ExactOrder(stopIds, matrix, originKey)
-        orderExact = true
-    else
-        order = NearestNeighbor(stopIds, matrix, originKey)
-        if order then
-            order = TwoOpt(order, matrix, originKey)
-        end
-        orderExact = false
-    end
-    if not order then
+    local tour = OrderTour(matrix, originKey, stopIds)
+    if not tour then
         return nil
     end
-    return {
-        order = order,
-        orderExact = orderExact,
-        matrix = matrix,
-        cost = TourCost(order, matrix, originKey),
-    }
+    tour.matrix = matrix
+    return tour
+end
+
+local function PointMapId(index, order, origin, stopById)
+    if index == 0 then
+        return origin and origin.mapId
+    end
+    local stop = stopById[order[index]]
+    return stop and (stop.mapId or stop.uiMapID)
+end
+
+local function PointContinent(mapId)
+    if mapId == nil then
+        return nil
+    end
+    local info = Planner.ResolveMap(mapId)
+    return info and info.continent or nil
+end
+
+-- T at visit index k (1-based) causes a zone reversal when a point before it
+-- (origin or an earlier stop) and a later selected stop share a uiMapID, and
+-- T itself is on a different map. Same idea for continents when both sides
+-- and T have a known continent.
+local function ReversalReasons(order, origin, stopById, k)
+    local zone, continent = false, false
+    local mapK = PointMapId(k, order, origin, stopById)
+    local contK = PointContinent(mapK)
+    local i, j
+    for i = 0, k - 1 do
+        local mapI = PointMapId(i, order, origin, stopById)
+        local contI = PointContinent(mapI)
+        for j = k + 1, #order do
+            local mapJ = PointMapId(j, order, origin, stopById)
+            local contJ = PointContinent(mapJ)
+            if mapI ~= nil and mapJ ~= nil and mapK ~= nil and mapI == mapJ and mapK ~= mapI then
+                zone = true
+            end
+            if contI and contJ and contK and contI == contJ and contK ~= contI then
+                continent = true
+            end
+        end
+    end
+    return zone, continent
+end
+
+local function PrimaryDetourReason(reasons)
+    local rank = { continent_reversal = 1, zone_reversal = 2, cost_increase = 3 }
+    local best, bestR = nil, nil
+    local i
+    for i = 1, #reasons do
+        local r = rank[reasons[i]] or 9
+        if bestR == nil or r < bestR then
+            best, bestR = reasons[i], r
+        end
+    end
+    return best
+end
+
+-- Evaluate obvious detours on an already-chosen all-stop tour.
+-- Cost uses the planner's internal graph weight, never invented seconds.
+function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCost)
+    local detourStops, costHits, stopById = {}, {}, {}
+    local i
+    if type(stops) == "table" then
+        if stops[1] then
+            for i = 1, #stops do
+                if stops[i].id then
+                    stopById[stops[i].id] = stops[i]
+                end
+            end
+        else
+            stopById = stops
+        end
+    end
+    if not order or #order <= 1 then
+        return detourStops
+    end
+    for i = 1, #order do
+        local rest = {}
+        local j
+        for j = 1, #order do
+            if j ~= i then
+                rest[#rest + 1] = order[j]
+            end
+        end
+        local extra, ratio, restCost
+        if #rest > 0 and type(fullCost) == "number" and matrix then
+            local restTour = OrderTour(matrix, originKey, rest)
+            if restTour and type(restTour.cost) == "number" then
+                restCost = restTour.cost
+                extra = fullCost - restCost
+                if restCost > 0 then
+                    ratio = extra / restCost
+                    if extra >= (DETOUR_COST_RATIO * restCost) then
+                        costHits[order[i]] = {
+                            extra = extra,
+                            restCost = restCost,
+                            ratio = ratio,
+                        }
+                    end
+                end
+            end
+        end
+    end
+    -- Uniqueness guard: if every stop passes 20%, the trip is evenly composed
+    -- and none is a distinctive cost detour. The threshold stays 20%.
+    local costCount = 0
+    local id
+    for id, _ in pairs(costHits) do
+        costCount = costCount + 1
+    end
+    local allowCost = costCount > 0 and costCount < #order
+
+    for i = 1, #order do
+        local id = order[i]
+        local reasons = {}
+        local zoneRev, contRev = ReversalReasons(order, origin, stopById, i)
+        if contRev then
+            reasons[#reasons + 1] = "continent_reversal"
+        end
+        if zoneRev then
+            reasons[#reasons + 1] = "zone_reversal"
+        end
+        local hit = allowCost and costHits[id] or nil
+        if hit then
+            reasons[#reasons + 1] = "cost_increase"
+        end
+        -- Cost fields are still reported when computed, even if the uniqueness
+        -- guard suppressed cost_increase, so the UI can show the numbers.
+        local stats = costHits[id]
+        if #reasons > 0 then
+            local stop = stopById[id] or {}
+            local rec = {
+                id = id,
+                label = stop.label or stop.title,
+                reason = PrimaryDetourReason(reasons),
+                reasons = reasons,
+                costUnit = "internal",
+            }
+            if stats then
+                rec.extraInternalCost = stats.extra
+                rec.remainingInternalCost = stats.restCost
+                rec.costRatio = stats.ratio
+            elseif type(fullCost) == "number" then
+                -- reversal-only; try to fill cost fields if we can
+                local rest = {}
+                local j
+                for j = 1, #order do
+                    if j ~= i then
+                        rest[#rest + 1] = order[j]
+                    end
+                end
+                local restTour = matrix and #rest > 0 and OrderTour(matrix, originKey, rest)
+                if restTour and type(restTour.cost) == "number" then
+                    rec.extraInternalCost = fullCost - restTour.cost
+                    rec.remainingInternalCost = restTour.cost
+                    if restTour.cost > 0 then
+                        rec.costRatio = rec.extraInternalCost / restTour.cost
+                    end
+                end
+            end
+            if rec.extraInternalCost == nil then
+                rec.costUnit = nil
+            end
+            detourStops[#detourStops + 1] = rec
+        end
+    end
+    return detourStops
+end
+
+function Planner.DetourCostRatio()
+    return DETOUR_COST_RATIO
+end
+
+local function AnnotateDetourFlags(segments, detourIds)
+    local i, j
+    for i = 1, #(segments or {}) do
+        local seg = segments[i]
+        local mark = (seg.toStopId and detourIds[seg.toStopId]) or (seg.fromStopId and detourIds[seg.fromStopId])
+        seg.isDetour = not not mark
+        for j = 1, #(seg.legs or {}) do
+            seg.legs[j].isDetour = not not mark
+        end
+    end
 end
 
 local function PlanOnce(request, profile)
@@ -1631,6 +1832,16 @@ local function PlanOnce(request, profile)
     if not orderExact then
         AppendWarn(warnings, "low_confidence", "停靠点为 9–12 个，访问顺序为近似解，不是精确最优。")
     end
+    local detourStops = Planner.EvaluateDetours(order, matrix, originKey, request.origin, stops, chosen.cost)
+    local detourIds = {}
+    local di
+    for di = 1, #detourStops do
+        detourIds[detourStops[di].id] = detourStops[di]
+    end
+    AnnotateDetourFlags(segments, detourIds)
+    if #detourStops > 0 then
+        AppendWarn(warnings, "detour", "有 " .. tostring(#detourStops) .. " 处停靠为明显绕路，仍会列入访问顺序，不会丢弃。")
+    end
     return {
         contractVersion = (addon.CONTRACT_VERSION or "0.1"),
         dataVersion = "0.1.0",
@@ -1650,6 +1861,9 @@ local function PlanOnce(request, profile)
         requestStopIds = request._requestStopIds or order,
         currentLegIndex = 1,
         hearth = HearthSummary(hearth),
+        detourStops = detourStops,
+        internalTourCost = chosen.cost,
+        internalCostUnit = "internal",
     }
 end
 
@@ -1693,6 +1907,9 @@ local function TraitsFor(result)
         traits[#traits + 1] = "精确访问顺序"
     else
         traits[#traits + 1] = "近似访问顺序"
+    end
+    if result.detourStops and #result.detourStops > 0 then
+        traits[#traits + 1] = "明显绕路 " .. tostring(#result.detourStops) .. " 处（仍会前往）"
     end
     if result.warnings and #result.warnings > 0 then
         local kinds = {}

@@ -124,7 +124,7 @@
 - `defaultStopLimit`, `hardStopLimit`, `stopCount`, `orderExact`
 - `infeasibleReason`：`no_path` / `hostile_block` / `missing_coords` / `too_many_stops`
 - `requestStopIds[]`, `missingCoords[]`（缺坐标的停靠点；有坐标的仍会规划）
-- `visitOrder[]`：规划器计算的访问顺序（失败时为空，插件不编造）
+- `visitOrder[]`：规划器计算的访问顺序（失败时为空，插件不编造）。有坐标的勾选目标必须全部出现在这里，缺坐标的仍只进 `missingCoords`，不会悄悄丢掉有坐标的目标。飞点/码头等交通节点只出现在路段 `legs` 里，不是必须走访的停靠点。
 - `segments[]`：`fromStopId`, `toStopId`, `estSeconds`（第一阶段通常为空）, `confidence`, `warnings`, `legs[]`
 - 路段 `mode`：`walk` / `ride` / `flight` / `boat` / `zeppelin` / `tram` / `portal` / `hearth`（`hearth` 不要投影成 `portal`）
 - `legs[]`：把 `segments[].legs` 展平，供当前展示快照使用；`kind` 仅为兼容投影（`flight`→`taxi` 等）
@@ -202,3 +202,20 @@
 ### 飞点发现（0.1 修订）
 
 只有确认已开通的飞点才能进入飞行路段。发现状态为 unknown 时一律视为未开通，不再「暂可用」。还没开飞点时，路线应走走路、坐船或炉石，不要出现不可用的飞点。仍可建议走到未开通的飞行管理员处学习飞点，但不能从其上飞。规划前应补全相关地图的 `C_TaxiMap` 快照（不要只用当前地图），并把已确认发现的节点持久化到 `WayorderDB`，同时写入 `player.discoveredTaxiNodes`。
+
+### 多目标顺序与明显绕路（0.1 增量）
+
+规划器对玩家勾选的全部有坐标目标求一条总代价最低的访问路线（多模态交通图上两站 Dijkstra，再在目标点上排访问顺序：≤8 精确，9–12 最近邻+2-opt）。起点是玩家当前位置，不必回到起点。所有有坐标的勾选目标都要出现在 `visitOrder` 里，不会丢掉。飞点、码头、船、传送门等只作为沿途交通出现在 `segments[].legs`，不会变成必须走访的 stops。
+
+明显绕路的目标仍留在 `visitOrder`，并写入增量字段（不改 `status` / `visitOrder` / `segments[].legs` / `mode` / `confidence` 的含义，也不升主版本号）。三条档案的每条 `RouteResult` 各自计算，因为内部代价不同。
+
+- `detourStops[]`：`id`、`label`、`reason`（主因）、`reasons[]`（全部成因）、以及算得出时的 `extraInternalCost` / `remainingInternalCost` / `costRatio` / `costUnit="internal"`。单位是规划器内部代价，不是官方旅行秒数；算不出就留空，不编造 `estSeconds`。
+- `reason` 取值：`cost_increase`（代价增加）、`zone_reversal`（跨区折返）、`continent_reversal`（跨大陆折返）。主因优先级为大陆折返 > 跨区折返 > 代价增加。
+- `isDetour`：同时标在 **segment 和其下全部 leg**。到达该绕路停靠（`toStopId`）或从该停靠前往下一站（`fromStopId`）的段都会标；其余段为 `false`。
+
+判定规则（v0）：
+
+1. 单目标不标绕路（没有「去掉它」的对照）。
+2. 代价：对每个目标再算「去掉它之后其余目标的最优路线」。若加回来使内部总代价增加不少于其余路线的 **20%**，则作为 `cost_increase` 候选。20% 表示「其余行程的五分之一」，足够明显又不会只抓住极端值。因为 v0.1 静态包大多没有 `totalEstSeconds`，比较一律用图上的内部代价，不编造时间。
+3. 校准（不改变 20% 本身）：若行程里每一个目标都单独超过 20%，说明短途各段比较均匀，去掉任何一站都会占其余路线的很大比例，这不是「某一处明显绕路」，因此不标 `cost_increase`。只有一部分目标超过 20% 时才标那些目标。最后一站如果单独就会让其余目标的路线增加 ≥20%，仍会标出（相对其余目标它确实绕得远）。
+4. 跨区折返：把起点当作第 0 个点、`visitOrder` 为第 1…n 个点。目标 T 在位置 k 时，若存在 i < k < j，使 i 与 j 的 `mapId` 相同且 T 的 `mapId` 不同，则标 `zone_reversal`（为了 T 离开某区域后，又为了后面的目标回到该区域）。大陆已知时（`eastern_kingdoms` / `kalimdor`），同样模式标 `continent_reversal`；三者任一缺少大陆信息则该三元组不算跨大陆折返。地理原因在代价校准被抑制时仍然生效。
