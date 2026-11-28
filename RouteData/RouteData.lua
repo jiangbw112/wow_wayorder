@@ -107,7 +107,33 @@ function RouteData.BuildRequest(opts)
             label = s.label or s.title,
         }
     end
-    local snapshot = addon.Taxi.Snapshot(pos.uiMapID)
+    local extraMaps = {}
+    local j
+    for j = 1, #stops do
+        if stops[j].mapId then
+            extraMaps[#extraMaps + 1] = stops[j].mapId
+        end
+    end
+    local snapshot
+    if addon.Taxi.RefreshDiscovery then
+        snapshot = addon.Taxi.RefreshDiscovery(pos.uiMapID, extraMaps)
+    else
+        snapshot = addon.Taxi.Snapshot(pos.uiMapID, extraMaps)
+    end
+    local discovered
+    if addon.Taxi.DiscoveredNodeIDs then
+        discovered = addon.Taxi.DiscoveredNodeIDs(snapshot and snapshot.nodes)
+    else
+        discovered = DiscoveredIds(snapshot)
+    end
+    local bindLocation
+    if addon.Util.BindLocation then
+        bindLocation = addon.Util.BindLocation()
+    end
+    local cooldownKnown, hearthReady, cooldownRemaining
+    if addon.Util.HearthCooldown then
+        cooldownKnown, hearthReady, cooldownRemaining = addon.Util.HearthCooldown()
+    end
     local request = {
         origin = origin,
         stops = stops,
@@ -115,10 +141,14 @@ function RouteData.BuildRequest(opts)
             faction = addon.Util.PlayerFaction(),
             level = addon.Util.PlayerLevel(),
             classToken = addon.Util.PlayerClassToken(),
-            discoveredTaxiNodes = DiscoveredIds(snapshot),
+            discoveredTaxiNodes = discovered,
             -- ruleSet values must be confirmed in-game; "normal" is the safe default.
             ruleSet = (WayorderDB and WayorderDB.ruleSet) or "normal",
             avoidHostilePlayers = not not (WayorderDB and WayorderDB.avoidHostilePlayers),
+            bindLocation = bindLocation,
+            hearthCooldownKnown = cooldownKnown or nil,
+            hearthReady = hearthReady,
+            hearthCooldownRemaining = cooldownRemaining,
         },
         taxi = snapshot,
         allowApproximateOrder = opts.allowApproximateOrder or allowApproximate or nil,

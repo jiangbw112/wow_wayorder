@@ -31,10 +31,13 @@ RouteRequest
     faction              = "alliance" | "horde" | "neutral" | string,
     level                = number or nil,
     classToken           = string or nil,  -- optional; e.g. "DRUID"
-    discoveredTaxiNodes  = { number, ... } or nil,  -- optional; C_TaxiMap ids
+    discoveredTaxiNodes  = { number, ... } or nil,  -- optional; C_TaxiMap ids of confirmed discovered nodes
     ruleSet              = string or nil,           -- exact API values TBD in-game
     avoidHostilePlayers  = boolean or nil,
-    bindLocation         = string or nil,  -- unused in Phase 1 (hearth deferred)
+    bindLocation         = string or nil,  -- GetBindLocation(); Phase 1 hearth uses this
+    hearthCooldownKnown  = boolean or nil, -- plugin should set true when official cooldown was readable
+    hearthReady          = boolean or nil, -- true/false when known; ignored unless known or remaining is set
+    hearthCooldownRemaining = number or nil, -- optional seconds; >0 with a readable value means not ready
   },
   stops = {
     {
@@ -105,7 +108,7 @@ RouteResult
                                         -- low_confidence | untimed | stay_aboard | undiscovered_taxi
       legs = {
         {
-          mode               = "walk" | "ride" | "flight" | "boat" | "zeppelin" | "tram" | "portal",
+          mode               = "walk" | "ride" | "flight" | "boat" | "zeppelin" | "tram" | "portal" | "hearth",
           from               = { id, mapId, x, y, label },
           to                 = { id, mapId, x, y, label },
           instruction        = string,  -- display only; player acts on it
@@ -128,10 +131,57 @@ RouteResult
   warnings        = { string, ... },    -- trip-level
 }
 
-Phase 1 does not emit hearth_hint or use the hearthstone. kind is a
-compatibility projection of mode for the first-slice snapshot only:
-  flight -> taxi, ride -> walk, zeppelin -> boat, tram/portal kept as themselves.
+kind is a compatibility projection of mode for the first-slice snapshot only:
+  flight -> taxi, ride -> walk, zeppelin -> boat,
+  tram / portal / hearth kept as themselves (never project hearth to portal).
 The ratified field is mode, not kind.
+
+Hearth (Phase 1 incremental):
+  Only the current hearthstone bind is considered (no class teleports or
+  other teleport items). A route uses at most one hearth leg, and only from
+  the origin to the resolved bind point, then regular transport to the stops.
+  The planner compares the best no-hearth tour with the best hearth-first
+  tour for every profile (fastest / fewer_transfers / avoid_hostile) and
+  keeps hearth only when that profile's internal cost is strictly better.
+  Do not force a hearth leg onto every route, and do not insert hearth
+  between later stops (the stone would be on cooldown). If the player is
+  already near the bind point, walking wins and hearth is not used.
+
+  GetBindLocation() returns a localized subzone name, not coordinates. The
+  static inn/bind table in RouteData/BindLocations.lua resolves the name to
+  a map and C_Map 0-1 coordinates. If the name cannot be matched, or the
+  mapId cannot be resolved, or the bind itself sits in a hard-avoid area
+  (for example an Alliance character bound in Orgrimmar), do not add a
+  hearth edge and say so in result.warnings / result.hearth; never invent
+  coordinates. Output is display-only: suggest using the hearthstone, never
+  auto-cast or issue UseItem / click-to-cast instructions.
+
+  Cooldown fields on player: only when the request clearly says the cooldown
+  is known and the stone is not ready (hearthCooldownKnown == true and
+  hearthReady == false, or a provided hearthCooldownRemaining > 0) is the
+  hearth edge disabled. If cooldown is unknown, the planner may still
+  suggest hearth and should warn the player to confirm the cooldown
+  themselves. Internal ranking uses the publicly known ~10 second classic
+  cast time as HEARTH_CAST_SECONDS; that value is not written to
+  estSeconds or totalEstSeconds (the hearth leg stays untimed because
+  loading-screen time is not official data).
+
+  Optional RouteResult.hearth (incremental, not a new contract version):
+    considered, used, bindLocation, bindResolved,
+    reason = "unmatched_name" | "unresolved_coords" | "cooldown" |
+             "hard_avoid" | "not_better" | "no_bind" | nil,
+    cooldown = "ready" | "not_ready" | "unknown" | nil
+
+Flight discovery:
+  Only flight points confirmed discovered may be used on a flight leg.
+  An unknown discovery state is treated as not opened -- never "temporarily
+  usable". The plugin should snapshot C_TaxiMap.GetTaxiNodesForMap on the
+  current map and related maps (parents/children and stop maps), persist
+  confirmed discovered nodeIDs in WayorderDB, and put those IDs in
+  player.discoveredTaxiNodes. The planner uses discoveredTaxiNodes plus the
+  taxi snapshot (matched by name to the static pack; the pack does not
+  invent C_TaxiMap numeric IDs). Walking to an undiscovered flight master
+  to learn it is allowed; flying from or to that node is not.
 
 currentStopIndex and currentLegIndex are NOT part of this contract. The
 display layer should derive the current stop/leg from visitOrder and the

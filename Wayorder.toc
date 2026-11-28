@@ -25,6 +25,7 @@ RouteData\Contract.lua
 RouteData\RouteData.lua
 RouteData\TransportData.lua
 RouteData\Transport_v0_1.lua
+RouteData\BindLocations.lua
 RouteData\Planner.lua
 UI\DisplayData.lua
 UI\Draw.lua

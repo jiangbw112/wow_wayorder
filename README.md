@@ -95,7 +95,7 @@
 
 - `contractVersion`, `requestedAt`（可选）
 - `origin`：`mapId`, `x`, `y`（C_Map 0–1；也可从 `player.uiMapID/x/y` 读取）
-- `player`：`faction`, `level`, 可选 `classToken` / `discoveredTaxiNodes` / `ruleSet` / `avoidHostilePlayers`；`bindLocation` 第一阶段不用（炉石留到第二阶段）
+- `player`：`faction`, `level`, 可选 `classToken` / `discoveredTaxiNodes` / `ruleSet` / `avoidHostilePlayers`；已启用 `bindLocation`（`GetBindLocation()` 的本地化名字）以及炉石冷却字段 `hearthCooldownKnown`、`hearthReady`、可选 `hearthCooldownRemaining`（秒）
 - `stops[]`：`id`, `source`（`quest_turnin` / `quest_objective` / `user`）, `questId`, `mapId`, `x`, `y`, `label`, `hasOfficialCoords`, `missingCoordsReason`
 - 兼容别名：`stopId`→`id`，`kind`（`quest_progress`→`quest_objective`，`map_point`→`user`），`questID`，`uiMapID`，`title`
 - `taxi`：只读 `C_TaxiMap` 快照（`nodes` / `atFlightMaster` / `reachable`）
@@ -109,7 +109,7 @@
 - `requestStopIds[]`, `missingCoords[]`（缺坐标的停靠点；有坐标的仍会规划）
 - `visitOrder[]`：规划器计算的访问顺序（失败时为空，插件不编造）
 - `segments[]`：`fromStopId`, `toStopId`, `estSeconds`（第一阶段通常为空）, `confidence`, `warnings`, `legs[]`
-- 路段 `mode`：`walk` / `ride` / `flight` / `boat` / `zeppelin` / `tram` / `portal`（第一阶段不输出炉石）
+- 路段 `mode`：`walk` / `ride` / `flight` / `boat` / `zeppelin` / `tram` / `portal` / `hearth`（`hearth` 不要投影成 `portal`）
 - `legs[]`：把 `segments[].legs` 展平，供当前展示快照使用；`kind` 仅为兼容投影（`flight`→`taxi` 等）
 - `totalEstSeconds`, 行程级 `warnings`
 - **不**把 `currentStopIndex` / `currentLegIndex` 写入正式合约；展示层按 `visitOrder` 和玩家位置推导。规划器可能临时填 `currentLegIndex = 1`，仅兼容当前快照，不作准。
@@ -169,4 +169,16 @@
 
 - 实机核对大地图投影、小地图缩放旋转、提示条锚点，以及官方路点与任务超级追踪的优先级。
 - 实机用 `/wayorder dumpids` 回填：`C_TaxiMap` 节点 ID、规则集返回值、新区域（河湾林地、远霍尔德、火药熔港等）的 `uiMapID`，以及个别飞点坐标核对。
-- 第一阶段不含泽风岛飞艇、炉石和职业传送，也不含地形级步行路网。
+- 第一阶段不含泽风岛飞艇和职业传送，也不含地形级步行路网。
+
+### 炉石（0.1 增量）
+
+计算路线时会把炉石纳入比较，但仍只建议使用，绝不自动施放或代替玩家点击。只做回到当前绑定点；不加职业传送或其他传送物品。三条档案都会比较「不用炉石」和「先回炉再走」，仅当后者按该档案内部代价更优时才加入最多一段 `mode=hearth` 的路段（只能从起点回到绑定点，不在中途停靠点之间重复插入）。已在绑定点附近时不硬插。
+
+`GetBindLocation()` 只返回名字。静态表见 `data/bind-locations-v0.1.json`（生成 `RouteData/BindLocations.lua`）。匹配不到名字、解析不到地图，或绑定点本身在硬躲开的敌对区域时，不用炉石，并在 `warnings` / `result.hearth` 中说明，不编造坐标。仅当请求明确表示「冷却已知且当前不可用」时才禁用炉石边；冷却未知时仍可建议，并提醒玩家自行确认。内部代价按经典公开的约 10 秒施法计算，不把加载屏秒数写入 `totalEstSeconds`（炉石路段 `estSeconds` 为 nil）。
+
+插件侧请把 `player.bindLocation` 与冷却字段写入请求（可用 `GetBindLocation()` 与炉石物品冷却）。
+
+### 飞点发现（0.1 修订）
+
+只有确认已开通的飞点才能进入飞行路段。发现状态为 unknown 时一律视为未开通，不再「暂可用」。还没开飞点时，路线应走走路、坐船或炉石，不要出现不可用的飞点。仍可建议走到未开通的飞行管理员处学习飞点，但不能从其上飞。规划前应补全相关地图的 `C_TaxiMap` 快照（不要只用当前地图），并把已确认发现的节点持久化到 `WayorderDB`，同时写入 `player.discoveredTaxiNodes`。

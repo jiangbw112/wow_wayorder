@@ -39,7 +39,9 @@ local function loadAddon(rel)
 end
 
 loadAddon("RouteData/TransportData.lua")
+loadAddon("RouteData/BindLocations.lua")
 loadAddon("RouteData/Planner.lua")
+assert(addon.BindLocations and addon.BindLocations.Lookup, "bind locations did not load")
 assert(addon._planner, "planner did not register")
 assert(addon.TransportData and #addon.TransportData.nodes >= 73)
 
@@ -60,6 +62,9 @@ local function hasForbidden(text)
         or text:find("点击飞行管理员", 1, true)
         or text:find("点选飞点指令", 1, true)
         or text:find("自动移动", 1, true)
+        or text:find("UseItem", 1, true)
+        or text:find("点击施放", 1, true)
+        or text:find("自动施放", 1, true)
 end
 
 -- Confirmed bindings for tests only (simulates a successful C_Map name match).
@@ -84,6 +89,32 @@ addon.Planner.SetTestZoneMaps({
     ["塔纳利斯"] = 1446,
     ["Riverglades"] = 2001, -- invented test id, not a Forever fact
     ["河林"] = 2001,
+    ["Elwynn Forest"] = 1429,
+    ["艾尔文森林"] = 1429,
+    ["Westfall"] = 1436,
+    ["西部荒野"] = 1436,
+    ["Duskwood"] = 1431,
+    ["暮色森林"] = 1431,
+    ["Ironforge"] = 1455,
+    ["铁炉堡"] = 1455,
+    ["Dun Morogh"] = 1426,
+    ["丹莫罗"] = 1426,
+    ["The Barrens"] = 1413,
+    ["贫瘠之地"] = 1413,
+    ["Durotar"] = 1411,
+    ["杜隆塔尔"] = 1411,
+    ["Mulgore"] = 1412,
+    ["莫高雷"] = 1412,
+    ["Thunder Bluff"] = 1456,
+    ["雷霆崖"] = 1456,
+    ["Tirisfal Glades"] = 1420,
+    ["提瑞斯法林地"] = 1420,
+    ["Silverpine Forest"] = 1421,
+    ["银松森林"] = 1421,
+    ["Stranglethorn Vale"] = 1434,
+    ["荆棘谷"] = 1434,
+    ["Redridge Mountains"] = 1433,
+    ["赤脊山"] = 1433,
 })
 
 -- 1. empty
@@ -171,7 +202,7 @@ if r.legs then
     for i = 1, #r.legs do
         if r.legs[i].kind == "hearth_hint" or r.legs[i].mode == "hearth" then hearth = true end
     end
-    check("no hearth in P1", not hearth)
+    check("sw-darn no hearth without bind", not hearth)
 end
 check("segments present", r.segments and #r.segments == 1)
 check("flight mapped to taxi kind when used", true)
@@ -332,7 +363,7 @@ local function assertAltShape(prefix, alts)
                 check(prefix .. " leg mode " .. i, false)
             end
         end
-        check(prefix .. " no hearth " .. i, not hearth)
+        check(prefix .. " no hearth without bind " .. i, not hearth)
         check(prefix .. " wording clean " .. i, not forbiddenText)
     end
     if #alts > 0 then
@@ -465,6 +496,249 @@ for i = 1, #(b.alternatives or {}) do
     seenSig[sig] = true
 end
 check("bundle org-uc no dup signatures", not dup)
+
+-- ---------------------------------------------------------------------------
+-- Flight discovery: unknown / missing is not treated as opened
+-- ---------------------------------------------------------------------------
+local function collectModes(result)
+    local modes, text = {}, ""
+    local i
+    for i = 1, #(result.legs or {}) do
+        modes[#modes + 1] = result.legs[i].mode
+        text = text .. " " .. (result.legs[i].instruction or "") .. " " .. (result.legs[i].detail or "")
+        if hasForbidden(result.legs[i].instruction) or hasForbidden(result.legs[i].detail) then
+            text = text .. " FORBIDDEN"
+        end
+    end
+    return modes, text
+end
+
+local function hasMode(modes, mode)
+    local i
+    for i = 1, #modes do
+        if modes[i] == mode then return true end
+    end
+    return false
+end
+
+local swDarkshireReq = {
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+}
+
+r = addon.Planner.Plan(swDarkshireReq)
+local modes
+modes, allText = collectModes(r)
+print("  sw-darkshire no discovery: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("no discovery: no flight legs", not hasMode(modes, "flight"), table.concat(modes, ","))
+if r.status == "ok" then
+    check("no discovery: wording clean", not allText:find("FORBIDDEN", 1, true), allText)
+end
+
+r = addon.Planner.Plan({
+    origin = swDarkshireReq.origin,
+    player = { faction = "alliance", level = 40 },
+    stops = swDarkshireReq.stops,
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444, isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  sw-darkshire discovered: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("discovered FPs can fly", r.ok and hasMode(modes, "flight"), tostring(r.status) .. " " .. table.concat(modes, ","))
+
+r = addon.Planner.Plan({
+    origin = swDarkshireReq.origin,
+    player = { faction = "alliance", level = 40 },
+    stops = swDarkshireReq.stops,
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722 },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444 },
+        },
+    },
+})
+modes, allText = collectModes(r)
+check("unknown snapshot is not opened", not hasMode(modes, "flight"), table.concat(modes, ","))
+
+r = addon.Planner.Plan({
+    origin = swDarkshireReq.origin,
+    player = { faction = "alliance", level = 40, discoveredTaxiNodes = { 2, 15 } },
+    stops = swDarkshireReq.stops,
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722 },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444 },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  sw-darkshire by discoveredTaxiNodes: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("discoveredTaxiNodes used for flight", r.ok and hasMode(modes, "flight"), tostring(r.status) .. " " .. table.concat(modes, ","))
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1436, x = 0.30, y = 0.40 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "user:sentinel", source = "user", label = "哨兵岭飞行管理员", mapId = 1436, x = 0.564, y = 0.526 } },
+})
+modes, allText = collectModes(r)
+print("  walk-to-undiscovered FM: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("walk to undiscovered FM ok", r.ok == true, tostring(r.status) .. " " .. tostring(r.message))
+check("walk to undiscovered FM has no flight", not hasMode(modes, "flight"), table.concat(modes, ","))
+local sawLearn = false
+local i
+for i = 1, #(r.warnings or {}) do
+    if (r.warnings[i].kind == "undiscovered_taxi") or (r.warnings[i].text and r.warnings[i].text:find("学习飞点", 1, true)) then
+        sawLearn = true
+    end
+end
+if not sawLearn then
+    for i = 1, #(r.legs or {}) do
+        local w = r.legs[i].warnings or {}
+        local j
+        for j = 1, #w do
+            if w[j].kind == "undiscovered_taxi" or (w[j].text and w[j].text:find("学习飞点", 1, true)) then
+                sawLearn = true
+            end
+        end
+    end
+end
+check("walk to undiscovered FM can suggest learning", sawLearn)
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "quest:darn", source = "quest_turnin", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 } },
+})
+modes, allText = collectModes(r)
+check("sw-darn without discovery still ok", r.ok == true, tostring(r.message))
+check("sw-darn without discovery uses boat", hasMode(modes, "boat"), table.concat(modes, ","))
+check("sw-darn without discovery no flight", not hasMode(modes, "flight"), table.concat(modes, ","))
+
+-- ---------------------------------------------------------------------------
+-- Hearthstone
+-- ---------------------------------------------------------------------------
+local function warningText(result)
+    local parts = {}
+    local i
+    for i = 1, #(result.warnings or {}) do
+        parts[#parts + 1] = result.warnings[i].text or result.warnings[i].kind or ""
+    end
+    return table.concat(parts, " | ")
+end
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = { faction = "horde", level = 40 },
+    stops = { { id = "quest:uc", source = "quest_turnin", label = "幽暗城", mapId = 1458, x = 0.60, y = 0.50 } },
+})
+modes, allText = collectModes(r)
+check("hearth absent when no bindLocation", not hasMode(modes, "hearth"), table.concat(modes, ","))
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = { faction = "horde", level = 40, bindLocation = "完全不存在的旅店xyz" },
+    stops = { { id = "quest:uc", source = "quest_turnin", label = "幽暗城", mapId = 1458, x = 0.60, y = 0.50 } },
+})
+modes, allText = collectModes(r)
+check("unmatched bind: no hearth", not hasMode(modes, "hearth"), table.concat(modes, ","))
+check("unmatched bind: explained", warningText(r):find("未能匹配", 1, true) and true or false, warningText(r))
+check("unmatched bind: hearth reason", r.hearth and r.hearth.reason == "unmatched_name" and r.hearth.bindResolved == false, r.hearth and r.hearth.reason)
+
+local farHorde = {
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = {
+        faction = "horde",
+        level = 40,
+        bindLocation = "Orgrimmar",
+        hearthCooldownKnown = true,
+        hearthReady = false,
+        hearthCooldownRemaining = 300,
+    },
+    stops = { { id = "quest:uc", source = "quest_turnin", label = "幽暗城", mapId = 1458, x = 0.60, y = 0.50 } },
+}
+r = addon.Planner.Plan(farHorde)
+modes, allText = collectModes(r)
+check("cooldown not ready: no hearth", not hasMode(modes, "hearth"), table.concat(modes, ","))
+check("cooldown not ready: explained", warningText(r):find("冷却", 1, true) and true or false, warningText(r))
+check("cooldown not ready: reason", r.hearth and r.hearth.reason == "cooldown", r.hearth and r.hearth.reason)
+
+local farHordeUnknown = {
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = { faction = "horde", level = 40, bindLocation = "奥格瑞玛" },
+    stops = { { id = "quest:uc", source = "quest_turnin", label = "幽暗城", mapId = 1458, x = 0.60, y = 0.50 } },
+}
+r = addon.Planner.Plan(farHordeUnknown)
+modes, allText = collectModes(r)
+print("  tanaris-uc hearth unknown cd: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("cooldown unknown: may hearth", r.ok and hasMode(modes, "hearth"), tostring(r.status) .. " " .. table.concat(modes, ","))
+if r.legs then
+    local kindOk = true
+    local oneHearth = 0
+    for i = 1, #r.legs do
+        if r.legs[i].mode == "hearth" then
+            oneHearth = oneHearth + 1
+            if r.legs[i].kind ~= "hearth" then kindOk = false end
+            if r.legs[i].estSeconds ~= nil then kindOk = false end
+        end
+    end
+    check("hearth kind is hearth not portal", kindOk)
+    check("at most one hearth leg", oneHearth <= 1, tostring(oneHearth))
+end
+check("cooldown unknown: remind player", warningText(r):find("自行确认", 1, true) or allText:find("自行确认", 1, true), warningText(r) .. allText)
+check("hearth wording has no auto-cast", not allText:find("FORBIDDEN", 1, true), allText)
+check("hearth used flag", r.hearth and r.hearth.used == true, r.hearth and tostring(r.hearth.used))
+
+local function profileHasHearth(profile)
+    local res = addon.Planner.Plan(farHordeUnknown, profile)
+    local m = collectModes(res)
+    return res.ok and hasMode(m, "hearth"), res
+end
+local okF = profileHasHearth("fastest")
+local okT = profileHasHearth("fewer_transfers")
+local okA = profileHasHearth("avoid_hostile")
+check("fastest can use hearth", okF)
+check("fewer_transfers can use hearth", okT)
+check("avoid_hostile can use hearth", okA)
+b = addon.Planner.PlanBundle(farHordeUnknown)
+check("bundle long-trip has alts", b.alternatives and #b.alternatives >= 1 and #b.alternatives <= 3, b.alternatives and #b.alternatives)
+local bundleHearth = false
+for i = 1, #(b.alternatives or {}) do
+    local m = collectModes(b.alternatives[i].result)
+    if hasMode(m, "hearth") then bundleHearth = true end
+    local j
+    for j = 1, #(b.alternatives[i].result.legs or {}) do
+        local leg = b.alternatives[i].result.legs[j]
+        if leg.mode == "hearth" then
+            check("bundle hearth kind " .. i, leg.kind == "hearth")
+        end
+    end
+end
+check("bundle can include hearth", bundleHearth)
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1454, x = 0.541, y = 0.684 },
+    player = { faction = "horde", level = 30, bindLocation = "Orgrimmar" },
+    stops = { { id = "user:orgnear", source = "user", label = "奥格附近", mapId = 1454, x = 0.55, y = 0.66 } },
+})
+modes, allText = collectModes(r)
+print("  already-at-bind: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("already at bind: ok walk", r.ok == true, tostring(r.status))
+check("already at bind: no hearth", not hasMode(modes, "hearth"), table.concat(modes, ","))
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = { faction = "alliance", level = 40, bindLocation = "Orgrimmar" },
+    stops = { { id = "user:pf", source = "user", label = "火药熔港", mapId = 2001, x = 0.806, y = 0.546 } },
+})
+modes, allText = collectModes(r)
+check("enemy capital bind: no hearth", not hasMode(modes, "hearth"), table.concat(modes, ","))
+check("enemy capital bind: explained", warningText(r):find("硬躲开", 1, true) or warningText(r):find("敌对", 1, true), warningText(r))
+check("enemy capital bind: reason", r.hearth and r.hearth.reason == "hard_avoid", r.hearth and r.hearth.reason)
 
 print("----")
 if failed > 0 then

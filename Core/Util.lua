@@ -175,6 +175,42 @@ function Util.BindLocation()
     return nil
 end
 
+-- Classic / Forever hearthstone item id is a public value. Remaining time is
+-- only written into the request so the planner can disable a hearth leg;
+-- this helper never uses the item.
+local HEARTHSTONE_ITEM_ID = 6948
+
+function Util.HearthCooldown()
+    -- Returns known, ready, remainingSeconds. All nil-safe; unknown when
+    -- the official cooldown API is missing or unreadable.
+    local start, duration
+    if GetItemCooldown then
+        start, duration = GetItemCooldown(HEARTHSTONE_ITEM_ID)
+    elseif C_Container and C_Container.GetItemCooldown then
+        start, duration = C_Container.GetItemCooldown(HEARTHSTONE_ITEM_ID)
+    else
+        return false, nil, nil
+    end
+    if not Util.IsReadable(start) or not Util.IsReadable(duration) then
+        return false, nil, nil
+    end
+    local now = 0
+    if GetTime then
+        local t = GetTime()
+        if Util.IsReadable(t) and type(t) == "number" then
+            now = t
+        end
+    end
+    local remaining = 0
+    if type(start) == "number" and type(duration) == "number" and duration > 0 then
+        remaining = start + duration - now
+        if remaining < 0 then
+            remaining = 0
+        end
+    end
+    return true, remaining <= 0, remaining
+end
+
 function Util.Notify(eventName, payload)
     local list = addon.callbacks[eventName]
     if not list then

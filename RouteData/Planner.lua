@@ -16,16 +16,66 @@ local UNTIMED_BOARD = 45
 local UNTIMED_RANK_SPEED = 22
 local DEFAULT_SOFT_PVP = 180
 local ARRIVE_EPS = 0.04
+-- Classic hearthstone cast time is public knowledge (~10 seconds). Used only
+-- as an internal ranking cost. Loading-screen time is not invented and is
+-- never copied into estSeconds / totalEstSeconds.
+local HEARTH_CAST_SECONDS = 10
 
 local mapInfoOverride = {}
+local zoneToMapId = {}
 local discoveredNameOverride = nil -- set of node ids for tests
+
+local function IndexMapName(mapId, name)
+    if mapId == nil or type(name) ~= "string" or name == "" then
+        return
+    end
+    zoneToMapId[string.lower(name)] = mapId
+end
 
 function Planner.SetMapInfo(mapId, info)
     mapInfoOverride[mapId] = info
+    if info then
+        IndexMapName(mapId, info.zone)
+        IndexMapName(mapId, info.zoneCN)
+        IndexMapName(mapId, info.name)
+    end
 end
 
 function Planner.ClearMapInfo()
     mapInfoOverride = {}
+    zoneToMapId = {}
+end
+
+function Planner.LearnMapName(mapId, name)
+    IndexMapName(mapId, name)
+    if mapId and name and not mapInfoOverride[mapId] then
+        mapInfoOverride[mapId] = { mapId = mapId, name = name, zone = name }
+    end
+end
+
+function Planner.ResolveZoneMapId(name)
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    local key = string.lower(name)
+    if zoneToMapId[key] then
+        return zoneToMapId[key]
+    end
+    if WayorderDB and type(WayorderDB.mapIdByZoneName) == "table" then
+        local id = WayorderDB.mapIdByZoneName[key] or WayorderDB.mapIdByZoneName[name]
+        if id then
+            return id
+        end
+    end
+    local id, info
+    for id, info in pairs(mapInfoOverride) do
+        if string.lower(info.zone or "") == key
+            or string.lower(info.zoneCN or "") == key
+            or string.lower(info.name or "") == key then
+            return id
+        end
+    end
+    return nil
 end
 
 function Planner.SetDiscoveredNodeIds(ids)
@@ -364,8 +414,10 @@ local function YardDistance01(x1, y1, x2, y2, widthYards, heightYards)
 end
 
 local function BuildDiscovery(request, byId)
-    -- Returns function(nodeId) -> "yes" | "no" | "unknown"
-    local names = {}
+    -- Returns function(nodeId) -> "yes" | "no".
+    -- Unknown is treated as not discovered: only confirmed flight points may
+    -- be used for flight legs. Walking to an undiscovered flight master is
+    -- still allowed elsewhere.
     if discoveredNameOverride then
         return function(id)
             if discoveredNameOverride[id] then
@@ -374,43 +426,57 @@ local function BuildDiscovery(request, byId)
             return "no"
         end
     end
+    local discoveredIds = {}
+    if request.player and type(request.player.discoveredTaxiNodes) == "table" then
+        local i, v
+        for i, v in ipairs(request.player.discoveredTaxiNodes) do
+            if v ~= nil then
+                discoveredIds[v] = true
+            end
+        end
+    end
+    local byName = {}
+    local function note(name, status)
+        if not name or not status then
+            return
+        end
+        local key = lower(name)
+        if status == "yes" then
+            byName[key] = "yes"
+        elseif byName[key] ~= "yes" then
+            byName[key] = "no"
+        end
+    end
     local snap = request._taxiSnapshot
     if snap and snap.nodes then
         local i
         for i = 1, #snap.nodes do
             local n = snap.nodes[i]
-            local discovered = (n.isUndiscovered == false)
-            local key = lower(n.name)
-            if key then
-                names[key] = discovered
+            local status
+            if n.isUndiscovered == false then
+                status = "yes"
+            elseif n.isUndiscovered == true then
+                status = "no"
+            elseif n.nodeID and discoveredIds[n.nodeID] then
+                status = "yes"
             end
-            if n.nameCN then
-                names[lower(n.nameCN)] = discovered
+            if status then
+                note(n.name, status)
+                note(n.nameCN, status)
             end
         end
     end
-    -- Also map any numeric IDs later when a table exists; none in v0.1.
     return function(id)
         local node = byId[id]
         if not node then
-            return "unknown"
-        end
-        local a = names[lower(node.name)]
-        local b = names[lower(node.nameCN)]
-        local flag
-        if a ~= nil then
-            flag = a
-        end
-        if b ~= nil then
-            flag = flag or b
-        end
-        if flag == true then
-            return "yes"
-        end
-        if flag == false then
             return "no"
         end
-        return "unknown"
+        local a = byName[lower(node.name)]
+        local b = byName[lower(node.nameCN)]
+        if a == "yes" or b == "yes" then
+            return "yes"
+        end
+        return "no"
     end
 end
 
@@ -506,6 +572,9 @@ local function ModeVerb(mode)
     if mode == "ride" then
         return "骑乘前往"
     end
+    if mode == "hearth" then
+        return "使用炉石返回"
+    end
     return "前往"
 end
 
@@ -535,16 +604,12 @@ local function MakeTransportEdge(fromNode, toNode, spec, mapFrom, mapTo, discove
     elseif spec.goldCostCopper ~= nil then
         gold = spec.goldCostCopper
     end
-    local disc = "unknown"
     if spec.requiresDiscovered then
         local a = discovery(fromNode.id)
         local b = discovery(toNode.id)
-        if a == "no" or b == "no" then
+        -- Only confirmed discovered nodes may be flown. Unknown == not opened.
+        if a ~= "yes" or b ~= "yes" then
             return nil
-        end
-        if a == "unknown" or b == "unknown" then
-            disc = "unknown"
-            AppendWarn(warnings, "undiscovered_taxi", "尚未确认是否已开通该飞点，规划时暂可用，请以游戏内已发现飞点为准。")
         end
     end
     local weight
@@ -1053,7 +1118,7 @@ local function FillStaticEdges(graph, request, profile, pack, byId, exceptionIds
     -- coordinates are not turned into invented edges.
 end
 
-local function ConnectVirtual(graph, virtId, place, resolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request)
+local function ConnectVirtual(graph, virtId, place, resolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
     EnsureGNode(graph, virtId, { kind = "virtual", place = place })
     local nodes, res = NodesInMap(place.mapId, byZone, byId)
     if resolved then
@@ -1068,6 +1133,10 @@ local function ConnectVirtual(graph, virtId, place, resolved, level, pack, byId,
                 if HasCoords(n) and place.x and place.y then
                     local e1 = MakeWalkEdge(place, nPlace, res, level)
                     local e2 = MakeWalkEdge(nPlace, place, res, level)
+                    if n.kind == "flight" and discovery and discovery(n.id) ~= "yes" then
+                        AppendWarn(e1.warnings, "undiscovered_taxi", "此处飞行管理员尚未开通，可自行前往学习飞点；本次不会从这里安排飞行。")
+                        AppendWarn(e2.warnings, "undiscovered_taxi", "此处飞行管理员尚未开通，可自行前往学习飞点；本次不会从这里安排飞行。")
+                    end
                     ApplyHostileWeight(e1, n, playerFaction, profile, request)
                     ApplyHostileWeight(e2, nil, playerFaction, profile, request)
                     AddEdge(graph, virtId, n.id, e1)
@@ -1145,6 +1214,270 @@ local function TotalOf(segments, extraWarnings)
     return (timed and total or nil), warnings
 end
 
+
+local function ImportPersistedMapNames()
+    if WayorderDB and type(WayorderDB.mapIdByZoneName) == "table" then
+        local name, id
+        for name, id in pairs(WayorderDB.mapIdByZoneName) do
+            IndexMapName(id, name)
+        end
+    end
+end
+
+local function HearthReadyState(player)
+    player = player or {}
+    if player.hearthCooldownKnown == true then
+        if player.hearthReady == false then
+            return "not_ready"
+        end
+        if player.hearthReady == true then
+            return "ready"
+        end
+        if type(player.hearthCooldownRemaining) == "number" then
+            if player.hearthCooldownRemaining > 0 then
+                return "not_ready"
+            end
+            return "ready"
+        end
+        return "unknown"
+    end
+    if type(player.hearthCooldownRemaining) == "number" then
+        if player.hearthCooldownRemaining > 0 then
+            return "not_ready"
+        end
+        return "ready"
+    end
+    return "unknown"
+end
+
+local function MapInfoMatchesZone(resolved, zone, zoneCN)
+    if not resolved then
+        return false
+    end
+    local names = { lower(resolved.zone), lower(resolved.zoneCN), lower(resolved.name) }
+    local targets = { lower(zone), lower(zoneCN) }
+    local i, j
+    for i = 1, #names do
+        if names[i] then
+            for j = 1, #targets do
+                if targets[j] and names[i] == targets[j] then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function BindIsHardAvoid(place, playerFaction, byZone, byId)
+    if not place or not place.mapId then
+        return false
+    end
+    local nodes = NodesInMap(place.mapId, byZone, byId)
+    local i
+    for i = 1, #nodes do
+        if nodes[i].capital and IsHardAvoidNode(nodes[i], playerFaction, {}) then
+            return true, nodes[i]
+        end
+    end
+    local best, bestD = nil, nil
+    for i = 1, #nodes do
+        local n = nodes[i]
+        if HasCoords(n) and place.x and place.y then
+            local dx = ToMap01(n.x) - place.x
+            local dy = ToMap01(n.y) - place.y
+            local d = math.sqrt(dx * dx + dy * dy)
+            if bestD == nil or d < bestD then
+                best, bestD = n, d
+            end
+        end
+    end
+    if best and bestD and bestD <= 0.15 and IsHardAvoidNode(best, playerFaction, {}) then
+        return true, best
+    end
+    return false
+end
+
+local function EvaluateHearth(request, byId, byZone)
+    local info = { considered = false, used = false, usable = false, reason = "no_bind", bindResolved = false }
+    local player = request.player or {}
+    local name = player.bindLocation
+    if type(name) ~= "string" then
+        return info
+    end
+    name = name:gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then
+        return info
+    end
+    info.bindLocation = name
+    info.considered = true
+    local catalog = addon.BindLocations
+    local rec = catalog and catalog.Lookup and catalog.Lookup(name)
+    if not rec then
+        info.reason = "unmatched_name"
+        return info
+    end
+    local mapId = rec.mapId or Planner.ResolveZoneMapId(rec.zone) or Planner.ResolveZoneMapId(rec.zoneCN)
+    if not mapId then
+        local candidates = {}
+        if request.origin and request.origin.mapId then
+            candidates[#candidates + 1] = request.origin.mapId
+        end
+        local i
+        local stops = request.stops or {}
+        for i = 1, #stops do
+            if stops[i].mapId then
+                candidates[#candidates + 1] = stops[i].mapId
+            end
+        end
+        if request._taxiSnapshot and request._taxiSnapshot.nodes then
+            for i = 1, #request._taxiSnapshot.nodes do
+                local mid = request._taxiSnapshot.nodes[i].uiMapID or request._taxiSnapshot.nodes[i].mapId
+                if mid then
+                    candidates[#candidates + 1] = mid
+                end
+            end
+        end
+        for i = 1, #candidates do
+            if MapInfoMatchesZone(Planner.ResolveMap(candidates[i]), rec.zone, rec.zoneCN) then
+                mapId = candidates[i]
+                break
+            end
+        end
+    end
+    local x, y
+    if catalog.Coord01 then
+        x, y = catalog.Coord01(rec)
+    elseif type(rec.x) == "number" and type(rec.y) == "number" then
+        x, y = rec.x / 100, rec.y / 100
+    end
+    if not mapId or x == nil or y == nil then
+        info.reason = "unresolved_coords"
+        return info
+    end
+    info.bindResolved = true
+    info.record = rec
+    info.place = {
+        id = "hearthbind",
+        mapId = mapId,
+        x = x,
+        y = y,
+        label = rec.labelCN or rec.label or name,
+    }
+    info.confidence = rec.confidence or "client"
+    if BindIsHardAvoid(info.place, player.faction, byZone, byId) then
+        info.reason = "hard_avoid"
+        return info
+    end
+    local cd = HearthReadyState(player)
+    info.cooldown = cd
+    if cd == "not_ready" then
+        info.reason = "cooldown"
+        return info
+    end
+    info.usable = true
+    info.reason = nil
+    return info
+end
+
+local function MakeHearthEdge(fromPlace, toPlace, hearth, cooldownUnknown)
+    local label = (toPlace and toPlace.label) or hearth.bindLocation or "炉石绑定点"
+    local warnings = {}
+    AppendWarn(warnings, "untimed", "炉石内部按约 10 秒施法比较，不含加载屏，不把该秒数写入行程预计时间。")
+    if cooldownUnknown then
+        AppendWarn(warnings, "low_confidence", "请自行确认炉石是否已冷却完毕。")
+    end
+    return {
+        mode = "hearth",
+        from = fromPlace,
+        to = toPlace,
+        instruction = "建议使用炉石，返回绑定点（" .. label .. "）。请自行确认炉石可用；本插件不会代替你使用炉石。",
+        estSeconds = nil,
+        goldCost = "unknown",
+        confidence = hearth.confidence or "client",
+        requiresDiscovered = false,
+        oneWay = true,
+        warnings = warnings,
+        _weight = HEARTH_CAST_SECONDS,
+        _fromNodeId = fromPlace and fromPlace.id,
+        _toNodeId = toPlace and toPlace.id,
+    }
+end
+
+local function AttachHearthWarnings(list, hearth)
+    if not hearth or not hearth.considered then
+        return
+    end
+    local name = hearth.bindLocation or ""
+    if hearth.reason == "unmatched_name" then
+        AppendWarn(list, "low_confidence", "绑定点名称「" .. name .. "」未能匹配到旅店/绑定点表中的坐标，本次未考虑炉石，也不会编造坐标。")
+    elseif hearth.reason == "unresolved_coords" then
+        AppendWarn(list, "low_confidence", "已匹配到绑定点「" .. name .. "」，但无法解析其地图编号，本次未考虑炉石，也不会编造坐标。")
+    elseif hearth.reason == "cooldown" then
+        AppendWarn(list, "low_confidence", "炉石当前不可用（冷却中），本次未把炉石当作可走路段。")
+    elseif hearth.reason == "hard_avoid" then
+        AppendWarn(list, "danger_zone", "绑定点位于硬躲开的敌对区域，本次不建议回炉进入该区。")
+    end
+end
+
+local function HearthSummary(hearth)
+    if not hearth then
+        return { considered = false, used = false, bindResolved = false }
+    end
+    return {
+        considered = not not hearth.considered,
+        used = not not hearth.used,
+        bindLocation = hearth.bindLocation,
+        bindResolved = not not hearth.bindResolved,
+        reason = hearth.reason,
+        cooldown = hearth.cooldown,
+    }
+end
+
+local function SolveTour(graph, originKey, stopIds, n)
+    local keys = { originKey }
+    local si
+    for si = 1, n do
+        keys[#keys + 1] = stopIds[si]
+    end
+    local matrix = {}
+    local a, b
+    for a = 1, #keys do
+        local src = keys[a]
+        local dist, prev, prevEdge = Dijkstra(graph, src)
+        matrix[src] = {}
+        for b = 1, #keys do
+            local dest = keys[b]
+            if src ~= dest then
+                local path = Reconstruct(prev, prevEdge, src, dest)
+                if path then
+                    matrix[src][dest] = { cost = dist[dest], path = path }
+                end
+            end
+        end
+    end
+    local order, orderExact
+    if n <= SOFT_LIMIT then
+        order = ExactOrder(stopIds, matrix, originKey)
+        orderExact = true
+    else
+        order = NearestNeighbor(stopIds, matrix, originKey)
+        if order then
+            order = TwoOpt(order, matrix, originKey)
+        end
+        orderExact = false
+    end
+    if not order then
+        return nil
+    end
+    return {
+        order = order,
+        orderExact = orderExact,
+        matrix = matrix,
+        cost = TourCost(order, matrix, originKey),
+    }
+end
+
 local function PlanOnce(request, profile)
     local pack, byId, byZone = IndexData()
     local rawStops = request.stops or {}
@@ -1204,6 +1537,8 @@ local function PlanOnce(request, profile)
         markExceptions(stops[si].mapId, stops[si].x, stops[si].y)
     end
 
+    ImportPersistedMapNames()
+
     local graph = NewGraph()
     local discovery = BuildDiscovery(request, byId)
     local mapOfNode = {}
@@ -1211,7 +1546,7 @@ local function PlanOnce(request, profile)
     local originKey = "origin"
     local originPlace = { id = "origin", mapId = request.origin.mapId, x = request.origin.x, y = request.origin.y, label = "当前位置" }
     local originResolved = Planner.ResolveMap(request.origin.mapId)
-    ConnectVirtual(graph, originKey, originPlace, originResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request)
+    ConnectVirtual(graph, originKey, originPlace, originResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
 
     local virtOf = {}
     for si = 1, n do
@@ -1220,60 +1555,66 @@ local function PlanOnce(request, profile)
         virtOf[s.id] = vid
         local place = PlaceFromStop(s)
         local resolved = Planner.ResolveMap(s.mapId)
-        ConnectVirtual(graph, vid, place, resolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request)
+        ConnectVirtual(graph, vid, place, resolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
     end
 
     FillStaticEdges(graph, request, profile, pack, byId, exceptionIds, discovery, mapOfNode)
-
-    -- If a virtual node has no outgoing edges, the zone didn't match any transport.
-    if not graph.adj[originKey] or #graph.adj[originKey] == 0 then
-        local r = emptyResult("infeasible", "no_path", "起点所在地图无法匹配到 v0.1 交通图中的区域（可能尚未回填 uiMapId）。", n)
-        return r
-    end
-
-    local keys = { originKey }
-    for si = 1, n do
-        keys[#keys + 1] = stops[si].id
-    end
-    local matrix = {}
-    local a, b
-    for a = 1, #keys do
-        local src = keys[a]
-        local dist, prev, prevEdge = Dijkstra(graph, src)
-        matrix[src] = {}
-        for b = 1, #keys do
-            local dest = keys[b]
-            if src ~= dest then
-                local path = Reconstruct(prev, prevEdge, src, dest)
-                if path then
-                    local cost = dist[dest]
-                    matrix[src][dest] = { cost = cost, path = path }
-                end
-            end
-        end
-    end
 
     local stopIds = {}
     for si = 1, n do
         stopIds[si] = stops[si].id
     end
-    local order, orderExact
-    if n <= SOFT_LIMIT then
-        order = ExactOrder(stopIds, matrix, originKey)
-        orderExact = true
-    else
-        order = NearestNeighbor(stopIds, matrix, originKey)
-        if order then
-            order = TwoOpt(order, matrix, originKey)
+
+    local hearth = EvaluateHearth(request, byId, byZone)
+    local function originLinked()
+        return graph.adj[originKey] and #graph.adj[originKey] > 0
+    end
+
+    local without = nil
+    if originLinked() then
+        without = SolveTour(graph, originKey, stopIds, n)
+    end
+
+    local with = nil
+    if hearth.usable then
+        local bindResolved = Planner.ResolveMap(hearth.place.mapId)
+        ConnectVirtual(graph, "hearthbind", hearth.place, bindResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
+        local unknownCd = (hearth.cooldown == "unknown")
+        local edge = MakeHearthEdge(originPlace, hearth.place, hearth, unknownCd)
+        AddEdge(graph, originKey, "hearthbind", edge)
+        if originLinked() then
+            with = SolveTour(graph, originKey, stopIds, n)
         end
-        orderExact = false
     end
-    if not order then
-        return emptyResult("infeasible", "no_path", "在可用交通图上找不到连接这些停靠点的路径（可能被敌对区域硬限制，或缺少跨区交通数据）。", n)
+
+    if not without and not with then
+        local why = "在可用交通图上找不到连接这些停靠点的路径（可能被敌对区域硬限制，或缺少跨区交通数据）。"
+        if not originLinked() then
+            why = "起点所在地图无法匹配到 v0.1 交通图中的区域（可能尚未回填 uiMapId）。"
+        end
+        local extraFail = {}
+        AttachHearthWarnings(extraFail, hearth)
+        local r = emptyResult("infeasible", "no_path", why, n, { hearth = HearthSummary(hearth), warnings = extraFail })
+        return r
     end
+
+    local chosen
+    if with and with.cost and (not without or without.cost == nil or (with.cost + 0.0001) < without.cost) then
+        chosen = with
+        hearth.used = true
+        hearth.reason = nil
+    else
+        chosen = without
+        if hearth.usable then
+            hearth.reason = "not_better"
+        end
+    end
+
+    local order, orderExact, matrix = chosen.order, chosen.orderExact, chosen.matrix
 
     -- Destination-in-hostile warnings.
     local extra = {}
+    AttachHearthWarnings(extra, hearth)
     for si = 1, n do
         local nodes = NodesInMap(stops[si].mapId, byZone, byId)
         local j
@@ -1308,6 +1649,7 @@ local function PlanOnce(request, profile)
         missingCoords = request._missingCoords or {},
         requestStopIds = request._requestStopIds or order,
         currentLegIndex = 1,
+        hearth = HearthSummary(hearth),
     }
 end
 
@@ -1335,7 +1677,7 @@ local function TraitsFor(result)
                 transfer = transfer + 1
                 if not seen[m] then
                     seen[m] = true
-                    local label = ({ flight = "飞", boat = "船", zeppelin = "飞艇", tram = "地铁", portal = "传送门" })[m] or m
+                    local label = ({ flight = "飞", boat = "船", zeppelin = "飞艇", tram = "地铁", portal = "传送门", hearth = "炉石" })[m] or m
                     modes[#modes + 1] = label
                 end
             end
@@ -1471,6 +1813,9 @@ function Planner.NormalizeRequest(raw)
             ruleSet = player.ruleSet or "normal",
             avoidHostilePlayers = not not avoidHostile,
             bindLocation = player.bindLocation,
+            hearthCooldownKnown = player.hearthCooldownKnown,
+            hearthReady = player.hearthReady,
+            hearthCooldownRemaining = player.hearthCooldownRemaining,
         },
         stops = stops,
         taxi = raw.taxi,

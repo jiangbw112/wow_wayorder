@@ -493,6 +493,7 @@ events:RegisterEvent("USER_WAYPOINT_UPDATED")
 events:RegisterEvent("TAXIMAP_OPENED")
 events:RegisterEvent("TAXIMAP_CLOSED")
 events:RegisterEvent("PLAYER_ENTERING_WORLD")
+events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 
 events:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" then
@@ -533,7 +534,10 @@ events:SetScript("OnEvent", function(self, event, arg1)
         addon.Taxi.OnTaximapOpened(arg1)
     elseif event == "TAXIMAP_CLOSED" then
         addon.Taxi.OnTaximapClosed()
-    elseif event == "PLAYER_ENTERING_WORLD" then
+    elseif event == "PLAYER_ENTERING_WORLD" or event == "ZONE_CHANGED_NEW_AREA" then
+        if addon.Taxi and addon.Taxi.RefreshDiscovery then
+            addon.Taxi.RefreshDiscovery()
+        end
         Util.Notify("DISPLAY_UPDATED")
     end
 end)
