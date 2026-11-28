@@ -320,4 +320,89 @@ function Draw.NewButton(parent, text, width, height, click)
     return b
 end
 
+local STRATA_RANK = {
+    BACKGROUND = 1,
+    LOW = 2,
+    MEDIUM = 3,
+    HIGH = 4,
+    DIALOG = 5,
+    FULLSCREEN = 6,
+    FULLSCREEN_DIALOG = 7,
+    TOOLTIP = 8,
+}
+
+-- Keep Wayorder controls at or above the world map. Parenting a HIGH
+-- frame to a FULLSCREEN_DIALOG map puts it under the canvas.
+function UI.ApplyOverlayLevel(frame)
+    if not frame or not frame.SetFrameStrata then
+        return
+    end
+    local want = "FULLSCREEN_DIALOG"
+    local map = WorldMapFrame
+    if map and map.GetFrameStrata then
+        local s = map:GetFrameStrata()
+        if s and (STRATA_RANK[s] or 0) > (STRATA_RANK[want] or 0) then
+            want = s
+        end
+    end
+    frame:SetFrameStrata(want)
+    local level = 200
+    if map and map.GetFrameLevel then
+        local ml = map:GetFrameLevel()
+        if type(ml) == "number" and (ml + 50) > level then
+            level = ml + 50
+        end
+    end
+    if frame.SetFrameLevel then
+        frame:SetFrameLevel(level)
+    end
+    if frame.EnableMouse then
+        frame:EnableMouse(true)
+    end
+    if frame.RegisterForClicks then
+        frame:RegisterForClicks("LeftButtonUp")
+    end
+end
+
+function UI.BindTooltip(frame, textFn)
+    if not frame then
+        return
+    end
+    frame:SetScript("OnEnter", function(self)
+        local text = textFn
+        if type(textFn) == "function" then
+            text = textFn()
+        end
+        if not text or text == "" or not GameTooltip then
+            return
+        end
+        GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(text, 1, 1, 1, 1, true)
+        GameTooltip:Show()
+    end)
+    frame:SetScript("OnLeave", function()
+        if GameTooltip then
+            GameTooltip:Hide()
+        end
+    end)
+end
+
+function UI.ToggleLayer()
+    local on = not addon.GetEnabled()
+    addon.SetEnabled(on, { silent = true })
+    local result = addon.RouteData and addon.RouteData.GetLastResult and addon.RouteData.GetLastResult()
+    local hasRoute = result and (result.status == "ok" or result.ok)
+    if on then
+        addon.Util.Print(hasRoute and L.UI_LAYER_TOGGLED_ON or L.UI_LAYER_TOGGLED_ON_EMPTY)
+    else
+        addon.Util.Print(L.UI_LAYER_TOGGLED_OFF)
+    end
+    if UI.RefreshMapChip then
+        UI.RefreshMapChip()
+    end
+    if UI.RefreshPanel then
+        UI.RefreshPanel()
+    end
+end
+
 return Draw

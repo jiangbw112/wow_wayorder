@@ -35,8 +35,14 @@ local function SetChipLabel(state)
     end
     if state and state.enabled then
         toggleChip.label:SetText(L.UI_LAYER_ON)
+        if toggleChip.SetBackdropBorderColor then
+            toggleChip:SetBackdropBorderColor(0.35, 0.75, 1.0, 1)
+        end
     else
         toggleChip.label:SetText(L.UI_LAYER_OFF)
+        if toggleChip.SetBackdropBorderColor then
+            toggleChip:SetBackdropBorderColor(0.75, 0.55, 0.20, 1)
+        end
     end
 end
 
@@ -45,13 +51,13 @@ local function EnsurePanel()
         return panel
     end
     UI.EnsureWorldMapLoaded()
-    local parent = WorldMapFrame or UIParent
+    -- Hang on UIParent so a FULLSCREEN_DIALOG world map cannot bury the panel.
     local template = BackdropTemplateMixin and "BackdropTemplate" or nil
-    panel = CreateFrame("Frame", "WayorderPanel", parent, template)
+    panel = CreateFrame("Frame", "WayorderPanel", UIParent, template)
     panel:SetWidth(PANEL_WIDTH)
-    panel:SetFrameStrata("HIGH")
     panel:SetToplevel(true)
     panel:EnableMouse(true)
+    UI.ApplyOverlayLevel(panel)
     panel:SetMovable(true)
     panel:RegisterForDrag("LeftButton")
     panel:SetScript("OnDragStart", panel.StartMoving)
@@ -76,8 +82,16 @@ local function EnsurePanel()
     UI.Draw.ApplyBackdrop(toggleChip, 0.10, 0.12, 0.14, 0.95, 0.40, 0.48, 0.55, 0.95)
     toggleChip.label = toggleChip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
     toggleChip.label:SetPoint("CENTER")
+    toggleChip:EnableMouse(true)
+    toggleChip:RegisterForClicks("LeftButtonUp")
     toggleChip:SetScript("OnClick", function()
-        addon.SetEnabled(not addon.GetEnabled(), { silent = true })
+        UI.ToggleLayer()
+    end)
+    UI.BindTooltip(toggleChip, function()
+        if addon.GetEnabled() then
+            return L.UI_LAYER_TIP_ON
+        end
+        return L.UI_LAYER_TIP_OFF
     end)
 
     subtitle = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
@@ -181,6 +195,8 @@ end
 
 function UI.LayoutPanel()
     EnsurePanel()
+    panel:SetParent(UIParent)
+    UI.ApplyOverlayLevel(panel)
     panel:ClearAllPoints()
     local anchor = WorldMapFrame
     if anchor and anchor:IsShown() then
@@ -190,9 +206,10 @@ function UI.LayoutPanel()
             panel:SetPoint("TOPLEFT", anchor, "TOPRIGHT", 8, 0)
             panel:SetPoint("BOTTOMLEFT", anchor, "BOTTOMRIGHT", 8, 0)
         else
-            local topOffset = -48
-            panel:SetPoint("TOPRIGHT", anchor.ScrollContainer or anchor, "TOPRIGHT", -12, topOffset)
-            panel:SetPoint("BOTTOMRIGHT", anchor.ScrollContainer or anchor, "BOTTOMRIGHT", -12, 16)
+            -- Keep the panel on-screen and above the map; do not tuck it
+            -- into ScrollContainer where a lower-strata child would vanish.
+            panel:SetPoint("TOPRIGHT", UIParent, "TOPRIGHT", -24, -72)
+            panel:SetPoint("BOTTOMRIGHT", UIParent, "BOTTOMRIGHT", -24, 72)
         end
     else
         panel:SetPoint("RIGHT", UIParent, "RIGHT", -40, 0)
@@ -481,12 +498,13 @@ end
 
 function UI.ShowPanel()
     EnsurePanel()
-    if WorldMapFrame and panel:GetParent() ~= WorldMapFrame then
-        panel:SetParent(WorldMapFrame)
-    end
     UI.PrefillTurnInsIfEmpty()
     UI.LayoutPanel()
     panel:Show()
+    if panel.Raise then
+        panel:Raise()
+    end
+    UI.ApplyOverlayLevel(panel)
     UI.RefreshPanel()
 end
 
