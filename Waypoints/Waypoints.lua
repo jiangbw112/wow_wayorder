@@ -71,7 +71,7 @@ function Waypoints.SetToStop(stop)
     end
     local mapId = stop.mapId or stop.uiMapID
     local questId = stop.questId or stop.questID
-    if not stop.hasOfficialCoords or mapId == nil or stop.x == nil or stop.y == nil then
+    if not addon.Util.HasReadableCoords(stop) then
         return Remember(false, addon.REASON_MISSING_COORDS, addon.L.NO_COORDS, nil)
     end
     return Waypoints.SetToCoords(mapId, stop.x, stop.y, questId)

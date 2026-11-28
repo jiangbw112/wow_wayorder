@@ -88,6 +88,7 @@ local function MakeQuestStop(entry)
         y = entry.y,
         hasOfficialCoords = not not entry.hasOfficialCoords,
         missingCoordsReason = entry.missingCoordsReason,
+        coordSource = entry.coordSource,
         -- kept so saved variables from the first slice still load
         stopId = id,
         kind = entry.kind,
@@ -147,8 +148,9 @@ function Destinations.AddMapPoint(uiMapID, x, y, title)
         label = label,
         x = x,
         y = y,
-        hasOfficialCoords = true,
+        hasOfficialCoords = false,
         missingCoordsReason = nil,
+        coordSource = "user",
         stopId = stopId,
         kind = addon.KIND_MAP_POINT,
         title = label,
@@ -190,12 +192,14 @@ function Destinations.Clear()
 end
 
 function Destinations.RefreshQuestStops()
+    local changed = false
     local i
     for i = 1, #stops do
         local s = stops[i]
         if s.questID then
             local entry = addon.QuestLog.Find(s.questID)
             if entry then
+                local prevKind, prevMap, prevX, prevY, prevOfficial, prevSource = s.kind, s.mapId or s.uiMapID, s.x, s.y, s.hasOfficialCoords, s.coordSource
                 s.kind = entry.kind
                 s.source = SourceFromKind(entry.kind)
                 s.title = entry.title
@@ -206,12 +210,18 @@ function Destinations.RefreshQuestStops()
                 s.y = entry.y
                 s.hasOfficialCoords = not not entry.hasOfficialCoords
                 s.missingCoordsReason = entry.missingCoordsReason
+                s.coordSource = entry.coordSource
                 s.id = s.id or s.stopId
                 s.questId = s.questId or s.questID
+                if prevKind ~= s.kind or prevMap ~= s.mapId or prevX ~= s.x or prevY ~= s.y
+                    or (not not prevOfficial) ~= s.hasOfficialCoords or prevSource ~= s.coordSource then
+                    changed = true
+                end
             end
         end
     end
     Persist()
+    return changed
 end
 
 local function NormalizeStored(s)
@@ -231,6 +241,15 @@ local function NormalizeStored(s)
         else
             s.source = s.kind or "quest_turnin"
         end
+    end
+    if s.source == "user" or s.kind == addon.KIND_MAP_POINT then
+        s.coordSource = s.coordSource or "user"
+        -- Player-provided points are not official C_QuestLog waypoints.
+        if s.hasOfficialCoords == true and s.coordSource == "user" then
+            s.hasOfficialCoords = false
+        end
+    elseif s.hasOfficialCoords and not s.coordSource then
+        s.coordSource = "official"
     end
     return s
 end
@@ -253,8 +272,7 @@ function Destinations.MissingCoords()
     local i
     for i = 1, #stops do
         local s = stops[i]
-        local mapId = s.mapId or s.uiMapID
-        if not s.hasOfficialCoords or mapId == nil or s.x == nil or s.y == nil then
+        if not addon.Util.HasReadableCoords(s) then
             table.insert(missing, s)
         end
     end

@@ -52,7 +52,7 @@
 
 **能做**
 
-- 读取 Forever 官方任务日志与官方任务路点（`C_QuestLog`）。没有 `GetNextWaypoint` 返回时如实说明「无官方坐标」，不编造。
+- 读取 Forever 官方任务日志与官方任务路点（`C_QuestLog`）。`GetNextWaypoint` 没有可读坐标时，若已安装的 Questie 已就绪（`Questie.API.isReady`），再向 QuestieDB 查询交任务/目标点作为补充；仍没有可读坐标时说明「缺坐标」，不编造，也不把 Questie 的点标成官方坐标。
 - 多停靠点选择，并向路线适配器提交 `RouteRequest`（含选择顺序、玩家位置、只读飞点快照）。
 - 消费 `RouteResult` 中的 `status`、`visitOrder`、`segments[].legs`（含 `mode`、`confidence`、`warnings`）。`provisional` 路段可供界面降低不透明度并标注。
 - `/wayorder route` 最多给出三条真正不同的路线（最快、少换乘/少坐船、更躲开敌对），列出预计时间和特点，由玩家用 `/wayorder pick` 选用。只有一条合理走法时只返回一条，不造近似重复路线。
@@ -74,7 +74,7 @@
 | 路径 | 职责 |
 | --- | --- |
 | `Core/` | 常量、工具、中文文案、`/wayorder` 与事件、一键开关 |
-| `QuestLog/` | `C_QuestLog` 读取；待交判定；官方路点 |
+| `QuestLog/` | `C_QuestLog` 读取；待交判定；官方路点；可选 Questie 坐标回退 |
 | `Destinations/` | 停靠点选择与 8/12 上限 |
 | `Waypoints/` | 官方用户路点与 `C_SuperTrack` |
 | `Arrow/` | 朝向数据（实例内或机密值时隐藏） |
@@ -132,10 +132,10 @@
 ### 界面展示快照（`GetDisplayState`）
 
 - `enabled`：一键开关
-- `destinations[]`：目的地选择（含是否焦点、是否有坐标）
+- `destinations[]`：目的地选择（含是否焦点、是否有坐标、`coordSource`：`official` / `questie` / `user`）。`hasOfficialCoords` 只表示官方 `GetNextWaypoint` 有坐标。
 - `stopLimit`：当前数量与上下限
 - `status`, `visitOrder`, `segments`：与定稿 `RouteResult` 一致；大地图请消费 `worldMapRoute.segments[].legs`（含 `mode`、`confidence`、`warnings`、`estSeconds`）
-- `stops[]`：展示层按 `visitOrder` 和玩家位置推导的 `status` / `statusLabel`（未到 / 当前 / 已过）
+- `stops[]`：展示层按 `visitOrder` 和玩家位置推导的 `status` / `statusLabel`（未到 / 当前 / 已过），以及 `hasOfficialCoords`、`coordSource`
 - `worldMapRoute`：全程 `visitOrder` + `segments`
 - `minimap.currentSegment`：仅当前段（由 visitOrder + 玩家位置推导，不以 `currentLegIndex` 为准）
 - `alternatives[]` / `selectedId`：最多三条备选；`pick` 切换后地图数据随所选结果更新

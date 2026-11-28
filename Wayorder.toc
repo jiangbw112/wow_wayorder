@@ -6,6 +6,7 @@
 ## Author: Bowen J
 ## Version: 0.1.0
 ## SavedVariables: WayorderDB
+## OptionalDeps: Questie, QuestieDB
 ## AllowLoadGameType: forever
 ## ExcludeLoadGameType: standard, classic
 ## IconTexture: Interface\Icons\INV_Misc_Map_01
@@ -14,6 +15,7 @@
 Core\Constants.lua
 Core\Util.lua
 Core\Locale.lua
+QuestLog\QuestieCoords.lua
 QuestLog\QuestLog.lua
 Destinations\Destinations.lua
 Waypoints\Waypoints.lua

@@ -48,7 +48,7 @@ local function PrintQuestList(includeProgress)
         if e.hasOfficialCoords then
             coord = string.format("路点 地图%d (%.2f, %.2f)", e.uiMapID, e.x, e.y)
         else
-            coord = "无官方坐标"
+            coord = Util.FormatCoords(e)
         end
         Util.Print(string.format("  %d. [%d] %s（%s，%s）", i, e.questID, e.title, flag, coord))
     end
@@ -67,12 +67,7 @@ local function PrintStops()
     for i = 1, #stops do
         local s = stops[i]
         local mark = (i == focus) and ">" or " "
-        local coord
-        if s.hasOfficialCoords then
-            coord = string.format("地图%d (%.2f, %.2f)", s.mapId or s.uiMapID, s.x, s.y)
-        else
-            coord = "无官方坐标"
-        end
+        local coord = Util.FormatCoords(s)
         Util.Print(string.format("%s %d. %s [%s] %s", mark, i, s.label or s.title or "?", s.id or s.stopId, coord))
     end
 end
@@ -460,6 +455,33 @@ local function OnSlash(msg)
     end
 end
 
+local function MaybeReplan(changed)
+    if not changed then
+        return
+    end
+    if addon.RouteData and addon.RouteData.GetLastBundle and addon.RouteData.GetLastBundle() then
+        addon.RouteData.RequestRoute({})
+    end
+end
+
+local function BindQuestieLifecycle()
+    if not addon.QuestieCoords then
+        return
+    end
+    addon.QuestieCoords.BindLifecycle({
+        refreshStops = function()
+            return addon.Destinations.RefreshQuestStops()
+        end,
+        hasPlan = function()
+            return addon.RouteData and addon.RouteData.GetLastBundle and addon.RouteData.GetLastBundle() ~= nil
+        end,
+        replan = function()
+            addon.RouteData.RequestRoute({})
+        end,
+    })
+    addon.QuestieCoords.TryHookReady()
+end
+
 SLASH_WAYORDER1 = "/wayorder"
 SlashCmdList.WAYORDER = OnSlash
 
@@ -476,6 +498,10 @@ events:RegisterEvent("PLAYER_ENTERING_WORLD")
 
 events:SetScript("OnEvent", function(self, event, arg1)
     if event == "ADDON_LOADED" then
+        if arg1 == "Questie" or arg1 == "QuestieDB" then
+            BindQuestieLifecycle()
+            return
+        end
         if arg1 ~= addonName then
             return
         end
@@ -485,11 +511,14 @@ events:SetScript("OnEvent", function(self, event, arg1)
         end
         enabled = not not WayorderDB.enabled
         addon.Destinations.Restore()
+        BindQuestieLifecycle()
     elseif event == "PLAYER_LOGIN" then
         addon.Destinations.RefreshQuestStops()
+        BindQuestieLifecycle()
         Util.Print(string.format("已加载 %s。%s", addon.Version, L.HELP))
     elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "WAYPOINT_UPDATE" then
-        addon.Destinations.RefreshQuestStops()
+        local changed = addon.Destinations.RefreshQuestStops()
+        MaybeReplan(changed)
     elseif event == "USER_WAYPOINT_UPDATED" then
         Util.Notify("DISPLAY_UPDATED")
     elseif event == "TAXIMAP_OPENED" then

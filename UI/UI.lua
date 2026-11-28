@@ -96,12 +96,7 @@ local function LinesForState(state)
         for i = 1, #state.destinations do
             local d = state.destinations[i]
             local mark = d.isFocus and ">" or " "
-            local coord
-            if d.hasOfficialCoords then
-                coord = string.format(" 地图%d (%.2f, %.2f)", d.mapId or d.uiMapID, d.x, d.y)
-            else
-                coord = " 无官方坐标"
-            end
+            local coord = " " .. addon.Util.FormatCoords(d)
             add(string.format("%s %d. %s [%s]%s", mark, i, d.label or d.title or "?", d.id or d.stopId, coord))
         end
     end

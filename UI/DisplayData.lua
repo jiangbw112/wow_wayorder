@@ -57,6 +57,7 @@ local function EnrichStops(derived, destinations, visitOrder)
             label = meta.label,
             hasOfficialCoords = not not meta.hasOfficialCoords,
             missingCoordsReason = meta.missingCoordsReason,
+            coordSource = meta.coordSource,
         }
     end
     return out
@@ -100,6 +101,7 @@ function UI.GetDisplayState()
             y = s.y,
             hasOfficialCoords = not not s.hasOfficialCoords,
             missingCoordsReason = s.missingCoordsReason,
+            coordSource = s.coordSource,
             isFocus = (focus and (focus.id or focus.stopId) == id) or false,
         }
     end
@@ -127,7 +129,7 @@ function UI.GetDisplayState()
             x = currentWaypoint.x or (currentWaypoint.to and currentWaypoint.to.x),
             y = currentWaypoint.y or (currentWaypoint.to and currentWaypoint.to.y),
         }
-    elseif focus and focus.hasOfficialCoords then
+    elseif focus and addon.Util.HasReadableCoords(focus) then
         arrowTarget = focus
     end
     local arrow = addon.Arrow.Update(arrowTarget)

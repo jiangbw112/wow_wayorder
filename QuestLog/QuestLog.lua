@@ -1,5 +1,8 @@
--- Wayorder: read the Forever quest log via C_QuestLog only.
--- ReadyForTurnIn / IsComplete mark turn-ins. GetNextWaypoint may return nothing; never invent coords.
+-- Wayorder: read the Forever quest log via C_QuestLog, with optional Questie fallback.
+-- ReadyForTurnIn / IsComplete mark turn-ins. Official GetNextWaypoint wins.
+-- When that returns nothing, query a loaded and ready Questie for turn-in or
+-- objective coordinates. Never invent a point, and never label a Questie point
+-- as official.
 local addonName, addon = ...
 local QuestLog = {}
 addon.QuestLog = QuestLog
@@ -62,6 +65,18 @@ function QuestLog.Enumerate()
             local questID = info.questID
             local mapID, x, y, missing = QuestLog.GetOfficialWaypoint(questID)
             local turnIn = IsTurnIn(questID)
+            local hasOfficial = mapID ~= nil
+            local coordSource
+            if hasOfficial then
+                coordSource = "official"
+            elseif addon.QuestieCoords then
+                local qMap, qX, qY = addon.QuestieCoords.Lookup(questID, turnIn and addon.KIND_QUEST_TURNIN or addon.KIND_QUEST_PROGRESS)
+                if addon.Util.IsReadable(qMap) and addon.Util.IsReadable(qX) and addon.Util.IsReadable(qY) then
+                    mapID, x, y = qMap, qX, qY
+                    missing = nil
+                    coordSource = "questie"
+                end
+            end
             table.insert(entries, {
                 questLogIndex = info.questLogIndex or i,
                 questID = questID,
@@ -71,8 +86,9 @@ function QuestLog.Enumerate()
                 uiMapID = mapID,
                 x = x,
                 y = y,
-                hasOfficialCoords = mapID ~= nil,
+                hasOfficialCoords = hasOfficial,
                 missingCoordsReason = missing,
+                coordSource = coordSource,
             })
         end
     end

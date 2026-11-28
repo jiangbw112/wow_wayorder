@@ -47,6 +47,30 @@ function Util.IsReadableTable(value)
     return true
 end
 
+
+function Util.HasReadableCoords(entry)
+    if type(entry) ~= "table" then
+        return false
+    end
+    local mapId = entry.mapId or entry.uiMapID
+    return Util.IsReadable(mapId) and Util.IsReadable(entry.x) and Util.IsReadable(entry.y)
+end
+
+-- Display string for a stop or quest entry. Does not say "无官方坐标" when
+-- Questie or the player already provided a readable point.
+function Util.FormatCoords(entry)
+    if not Util.HasReadableCoords(entry) then
+        return "缺坐标"
+    end
+    local mapId = entry.mapId or entry.uiMapID
+    local text = string.format("地图%d (%.2f, %.2f)", mapId, entry.x, entry.y)
+    if entry.coordSource == "questie" then
+        text = text .. "〔Questie〕"
+    end
+    return text
+end
+
+
 function Util.VectorXY(pos)
     if not Util.IsReadableTable(pos) then
         return nil
@@ -189,6 +213,7 @@ function Util.CopyStops(stops)
             y = s.y,
             hasOfficialCoords = not not s.hasOfficialCoords,
             missingCoordsReason = s.missingCoordsReason,
+            coordSource = s.coordSource,
         }
     end
     return out
