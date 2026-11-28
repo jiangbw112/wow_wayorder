@@ -383,8 +383,14 @@ local function UpdateChipText(state)
     end
     if state and state.enabled then
         chip.label:SetText(L.UI_LAYER_ON)
+        if chip.SetBackdropBorderColor then
+            chip:SetBackdropBorderColor(0.35, 0.75, 1.0, 1)
+        end
     else
         chip.label:SetText(L.UI_LAYER_OFF)
+        if chip.SetBackdropBorderColor then
+            chip:SetBackdropBorderColor(0.75, 0.55, 0.20, 1)
+        end
     end
 end
 
@@ -396,8 +402,16 @@ function UI.RefreshMapChip(state)
         return
     end
     chip:Show()
+    UI.ApplyOverlayLevel(chip)
+    if chip.Raise then
+        chip:Raise()
+    end
     if pickerButton then
         pickerButton:Show()
+        UI.ApplyOverlayLevel(pickerButton)
+        if pickerButton.Raise then
+            pickerButton:Raise()
+        end
     end
     UpdateChipText(state or UI.GetDisplayState())
 end
@@ -406,30 +420,45 @@ local function EnsureChip()
     if chip or not WorldMapFrame then
         return chip
     end
-    local parent = WorldMapFrame.BorderFrame or WorldMapFrame
+    -- Parent to UIParent and use the map's own strata or higher, so a
+    -- FULLSCREEN_DIALOG world map cannot swallow clicks or bury the panel.
     local template = BackdropTemplateMixin and "BackdropTemplate" or nil
-    chip = CreateFrame("Button", "WayorderMapLayerChip", parent, template)
-    chip:SetSize(132, 28)
-    chip:SetPoint("TOPRIGHT", WorldMapFrame.ScrollContainer or parent, "TOPRIGHT", -10, -10)
-    chip:SetFrameStrata("HIGH")
-    UI.Draw.ApplyBackdrop(chip, 0.07, 0.08, 0.10, 0.92, 0.40, 0.48, 0.55, 0.95)
-    chip.label = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-    chip.label:SetPoint("CENTER")
-    chip:SetScript("OnClick", function()
-        addon.SetEnabled(not addon.GetEnabled(), { silent = true })
-    end)
+    local anchor = WorldMapFrame.ScrollContainer or WorldMapFrame
 
-    pickerButton = CreateFrame("Button", "WayorderMapPickerButton", parent, template)
-    pickerButton:SetSize(72, 28)
-    pickerButton:SetPoint("RIGHT", chip, "LEFT", -6, 0)
-    pickerButton:SetFrameStrata("HIGH")
-    UI.Draw.ApplyBackdrop(pickerButton, 0.07, 0.08, 0.10, 0.92, 0.40, 0.48, 0.55, 0.95)
-    pickerButton.label = pickerButton:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    -- Put the stop picker in the corner so it is the first control players see.
+    pickerButton = CreateFrame("Button", "WayorderMapPickerButton", UIParent, template)
+    pickerButton:SetSize(128, 32)
+    pickerButton:SetPoint("TOPRIGHT", anchor, "TOPRIGHT", -12, -12)
+    UI.Draw.ApplyBackdrop(pickerButton, 0.08, 0.16, 0.22, 0.96, 0.35, 0.75, 1.0, 1)
+    pickerButton.label = pickerButton:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     pickerButton.label:SetPoint("CENTER")
     pickerButton.label:SetText(L.UI_OPEN_PICKER)
+    pickerButton.label:SetTextColor(0.85, 0.95, 1)
+    UI.ApplyOverlayLevel(pickerButton)
+    UI.BindTooltip(pickerButton, L.UI_OPEN_PICKER_TIP)
     pickerButton:SetScript("OnClick", function()
         UI.ShowPanel()
     end)
+
+    chip = CreateFrame("Button", "WayorderMapLayerChip", UIParent, template)
+    chip:SetSize(132, 32)
+    chip:SetPoint("RIGHT", pickerButton, "LEFT", -6, 0)
+    UI.Draw.ApplyBackdrop(chip, 0.07, 0.08, 0.10, 0.96, 0.40, 0.48, 0.55, 0.95)
+    chip.label = chip:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    chip.label:SetPoint("CENTER")
+    UI.ApplyOverlayLevel(chip)
+    UI.BindTooltip(chip, function()
+        if addon.GetEnabled() then
+            return L.UI_LAYER_TIP_ON
+        end
+        return L.UI_LAYER_TIP_OFF
+    end)
+    chip:SetScript("OnClick", function()
+        UI.ToggleLayer()
+    end)
+    -- Created on UIParent; keep hidden until the world map is open.
+    pickerButton:Hide()
+    chip:Hide()
     return chip
 end
 
@@ -477,6 +506,15 @@ local function HookFallback()
         end)
         WorldMapFrame:HookScript("OnHide", function()
             HideAll()
+            if chip then
+                chip:Hide()
+            end
+            if pickerButton then
+                pickerButton:Hide()
+            end
+            if UI.HidePanel then
+                UI.HidePanel()
+            end
         end)
     end
     if hooksecurefunc then

@@ -162,6 +162,20 @@ function UI.AddHere()
     return ok
 end
 
+-- Clear stops (including map pins), the planned RouteBundle, and the official
+-- C_Map user waypoint. Does not touch Questie or other addons' markers.
+function UI.ClearAll()
+    if UI.SetSuppressPrefill then
+        UI.SetSuppressPrefill(true)
+    end
+    if UI.ResetArrivalState then
+        UI.ResetArrivalState()
+    end
+    addon.Destinations.Clear()
+    addon.RouteData.Clear()
+    addon.Waypoints.Clear()
+end
+
 function UI.OpenSelector()
     UI.Init()
     UI.OpenWorldMap()
