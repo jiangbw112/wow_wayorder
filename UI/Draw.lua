@@ -106,6 +106,189 @@ function Draw.FormatAltDuration(seconds)
     return Draw.FormatDuration(seconds)
 end
 
+-- Per-leg duration: never invent seconds. "全程约" is only for the whole trip.
+function Draw.FormatLegDuration(seconds)
+    if seconds == nil then
+        return L.UI_EST_NONE
+    end
+    local n = tonumber(seconds)
+    if not n then
+        return L.UI_EST_NONE
+    end
+    if n < 60 then
+        return L.UI_EST_UNDER_MIN
+    end
+    local key = L.UI_LEG_EST_MINUTES or "约 %d 分钟"
+    return string.format(key, math.floor(n / 60 + 0.5))
+end
+
+local MODE_LABEL_KEYS = {
+    walk = "UI_MODE_WALK",
+    ride = "UI_MODE_RIDE",
+    flight = "UI_MODE_FLIGHT",
+    boat = "UI_MODE_BOAT",
+    zeppelin = "UI_MODE_ZEPPELIN",
+    tram = "UI_MODE_TRAM",
+    portal = "UI_MODE_PORTAL",
+    hearth = "UI_MODE_HEARTH",
+}
+
+function Draw.ModeLabel(mode)
+    local key = MODE_LABEL_KEYS[mode or ""]
+    if key and L[key] then
+        return L[key]
+    end
+    return mode or ""
+end
+
+function Draw.SameSegment(a, b)
+    if not a or not b then
+        return false
+    end
+    if a == b then
+        return true
+    end
+    local aFrom, bFrom = a.fromStopId, b.fromStopId
+    local aTo, bTo = a.toStopId, b.toStopId
+    if aFrom == nil and aTo == nil and bFrom == nil and bTo == nil then
+        return false
+    end
+    return aFrom == bFrom and aTo == bTo
+end
+
+-- Flatten segments[].legs in visit order. Marks the current segment when
+-- minimap.currentSegment can be matched (fromStopId/toStopId).
+function Draw.FlattenLegs(state)
+    local out = {}
+    if not state then
+        return out
+    end
+    local segments = (state.worldMapRoute and state.worldMapRoute.segments) or state.segments or {}
+    local current = state.minimap and state.minimap.currentSegment
+    local currentIndex
+    local i
+    if current then
+        for i = 1, #segments do
+            if Draw.SameSegment(segments[i], current) then
+                currentIndex = i
+                break
+            end
+        end
+    end
+    for i = 1, #segments do
+        local seg = segments[i]
+        local legs = seg.legs or {}
+        local isCurrent = (currentIndex and i == currentIndex) or (not currentIndex and Draw.SameSegment(seg, current))
+        local isPast = currentIndex and i < currentIndex
+        local j
+        for j = 1, #legs do
+            out[#out + 1] = {
+                leg = legs[j],
+                segment = seg,
+                isCurrent = not not isCurrent,
+                isPast = not not isPast,
+            }
+        end
+    end
+    return out
+end
+
+function Draw.FormatLegLine(index, entry)
+    local leg = (entry and entry.leg) or entry
+    if not leg then
+        return ""
+    end
+    local bits = { tostring(index) .. "." }
+    if entry and entry.isCurrent then
+        bits[#bits + 1] = L.UI_LEG_CURRENT
+    end
+    local mode = Draw.ModeLabel(leg.mode)
+    if mode and mode ~= "" then
+        bits[#bits + 1] = mode
+    end
+    local inst = Draw.InstructionForLeg(leg)
+    if inst and inst ~= "" then
+        bits[#bits + 1] = inst
+    end
+    bits[#bits + 1] = Draw.FormatLegDuration(leg.estSeconds)
+    local conf = leg.confidence or (entry and entry.segment and entry.segment.confidence)
+    if conf == "provisional" then
+        bits[#bits + 1] = L.UI_PROVISIONAL
+    end
+    if (leg.isDetour or (entry and entry.segment and Draw.IsDetourSegment(entry.segment))) and L.UI_DETOUR_MARK then
+        bits[#bits + 1] = L.UI_DETOUR_MARK
+    end
+    return table.concat(bits, "  ")
+end
+
+function Draw.HearthFromState(state)
+    if not state then
+        return nil
+    end
+    if state.hearth then
+        return state.hearth
+    end
+    return state.route and state.route.hearth or nil
+end
+
+local function BindName(hearth)
+    local name = hearth and hearth.bindLocation
+    if type(name) == "string" then
+        name = name:gsub("^%s+", ""):gsub("%s+$", "")
+        if name ~= "" then
+            return name
+        end
+    end
+    return nil
+end
+
+function Draw.FormatHearthStatus(hearth)
+    if not hearth then
+        return nil
+    end
+    local lines = {}
+    local name = BindName(hearth)
+    local shown = name or L.UI_HEARTH_BIND_UNKNOWN
+    if hearth.used then
+        if hearth.cooldown == "unknown" then
+            lines[#lines + 1] = string.format(L.UI_HEARTH_SUGGESTED_UNKNOWN_CD, shown)
+        else
+            lines[#lines + 1] = string.format(L.UI_HEARTH_SUGGESTED, shown)
+        end
+    elseif hearth.reason == "no_bind" or (not hearth.considered and not name) then
+        lines[#lines + 1] = L.UI_HEARTH_REASON_NO_BIND
+    elseif hearth.reason == "unmatched_name" then
+        lines[#lines + 1] = string.format(L.UI_HEARTH_REASON_UNMATCHED, shown)
+    elseif hearth.reason == "unresolved_coords" then
+        lines[#lines + 1] = string.format(L.UI_HEARTH_REASON_UNRESOLVED, shown)
+    elseif hearth.reason == "cooldown" then
+        lines[#lines + 1] = L.UI_HEARTH_REASON_COOLDOWN
+    elseif hearth.reason == "hard_avoid" then
+        lines[#lines + 1] = L.UI_HEARTH_REASON_HARD_AVOID
+    elseif hearth.reason == "not_better" then
+        lines[#lines + 1] = L.UI_HEARTH_REASON_NOT_BETTER
+    else
+        lines[#lines + 1] = L.UI_HEARTH_NOT_USED
+    end
+    if name and not hearth.used then
+        lines[#lines + 1] = string.format(L.UI_HEARTH_BIND, name)
+    end
+    if hearth.cooldown == "ready" then
+        lines[#lines + 1] = L.UI_HEARTH_COOLDOWN_READY
+    elseif hearth.cooldown == "not_ready" then
+        lines[#lines + 1] = L.UI_HEARTH_COOLDOWN_NOT_READY
+    elseif hearth.cooldown == "unknown" and not hearth.used then
+        -- When used, the suggested copy already asks the player to confirm.
+        lines[#lines + 1] = L.UI_HEARTH_COOLDOWN_UNKNOWN
+    elseif hearth.cooldown == "unknown" and hearth.used then
+        -- already covered in the suggested sentence
+    end
+    if hearth.used then
+        lines[#lines + 1] = L.UI_HEARTH_HINT
+    end
+    return table.concat(lines, "\n")
+end
+
 -- Warm, dashed stroke so detour stretches stand out from mode colors.
 Draw.DETOUR_STYLE = { r = 0.98, g = 0.48, b = 0.22, dashOn = 7, dashOff = 4 }
 

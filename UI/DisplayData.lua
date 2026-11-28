@@ -195,6 +195,8 @@ function UI.GetDisplayState()
             hiddenReason = arrow.hiddenReason,
         },
         route = result,
+        -- Pass-through of RouteResult.hearth; do not invent a parallel schema.
+        hearth = result and result.hearth or nil,
         offRoute = {
             detected = nil,
             forceReroute = false,
