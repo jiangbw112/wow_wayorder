@@ -5,6 +5,9 @@ local Waypoints = {}
 addon.Waypoints = Waypoints
 
 local lastResult = { ok = false, reason = nil, message = nil, superTrackConfirmed = nil }
+-- True only while the current official user waypoint was written by Wayorder.
+local owned = false
+local expectedMap, expectedX, expectedY
 
 function Waypoints.GetLastResult()
     return lastResult
@@ -17,6 +20,10 @@ function Waypoints.HasUserWaypoint()
     return false
 end
 
+function Waypoints.IsOwned()
+    return owned and Waypoints.HasUserWaypoint()
+end
+
 local function Remember(ok, reason, message, superTrackConfirmed)
     lastResult = {
         ok = ok,
@@ -26,6 +33,43 @@ local function Remember(ok, reason, message, superTrackConfirmed)
     }
     addon.Util.Notify("DISPLAY_UPDATED")
     return ok, reason, lastResult
+end
+
+local function RememberExpected(uiMapID, x, y)
+    owned = true
+    expectedMap = uiMapID
+    expectedX = x
+    expectedY = y
+end
+
+local function ClearOwnership()
+    owned = false
+    expectedMap, expectedX, expectedY = nil, nil, nil
+end
+
+-- Called on USER_WAYPOINT_UPDATED so a player-placed pin is not treated as ours.
+function Waypoints.OnUserWaypointUpdated()
+    if not Waypoints.HasUserWaypoint() then
+        ClearOwnership()
+        return
+    end
+    if not owned then
+        return
+    end
+    local point = Waypoints.GetCurrentUserPoint()
+    if not point or expectedMap == nil then
+        ClearOwnership()
+        return
+    end
+    if point.uiMapID ~= expectedMap then
+        ClearOwnership()
+        return
+    end
+    local dx = (point.x or 0) - (expectedX or 0)
+    local dy = (point.y or 0) - (expectedY or 0)
+    if (dx * dx + dy * dy) > (0.002 * 0.002) then
+        ClearOwnership()
+    end
 end
 
 -- Try to super-track a user waypoint. Absence of confirmation is not treated as success.
@@ -55,6 +99,7 @@ function Waypoints.SetToCoords(uiMapID, x, y, questID)
     if not wasSet then
         return Remember(false, addon.REASON_SET_FAILED, addon.L.WAYPOINT_FAIL, nil)
     end
+    RememberExpected(uiMapID, x, y)
     if questID and C_SuperTrack and C_SuperTrack.SetSuperTrackedQuestID then
         C_SuperTrack.SetSuperTrackedQuestID(questID)
     end
@@ -77,11 +122,47 @@ function Waypoints.SetToStop(stop)
     return Waypoints.SetToCoords(mapId, stop.x, stop.y, questId)
 end
 
+-- Set the official pin to the current segment's settable endpoint.
+-- Same logic used by /wayorder pick; the player UI must call this rather
+-- than inventing a second waypoint path.
+function Waypoints.SetToCurrentSegment()
+    if not addon.GetEnabled or not addon.GetEnabled() then
+        return Remember(false, addon.REASON_DISABLED, addon.L.DISABLED, nil)
+    end
+    local state = addon.UI.GetDisplayState()
+    local seg = state.minimap and state.minimap.currentSegment
+    if not seg or not seg.legs then
+        return nil
+    end
+    local j
+    for j = #seg.legs, 1, -1 do
+        local leg = seg.legs[j]
+        local to = leg.to or {}
+        local mapId = to.mapId or leg.uiMapID
+        local x = to.x or leg.x
+        local y = to.y or leg.y
+        if mapId and x and y then
+            return Waypoints.SetToCoords(mapId, x, y)
+        end
+    end
+    return nil
+end
+
 function Waypoints.Clear()
     if C_Map and C_Map.ClearUserWaypoint then
         C_Map.ClearUserWaypoint()
     end
+    ClearOwnership()
     return Remember(true, nil, addon.L.WAYPOINT_CLEAR, nil)
+end
+
+-- Hide-layer helper: only clear a pin Wayorder itself wrote.
+function Waypoints.ClearIfOwned()
+    if not Waypoints.IsOwned() then
+        return false
+    end
+    Waypoints.Clear()
+    return true
 end
 
 function Waypoints.GetCurrentUserPoint()

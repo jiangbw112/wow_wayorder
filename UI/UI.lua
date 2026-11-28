@@ -1,197 +1,214 @@
--- Wayorder: first-slice debug window. Functional, not final art.
--- The UI team owns presentation; this is only enough for in-game acceptance.
+-- Wayorder: player UI controller.
+-- Opens the formal 航线 panel, keeps slash commands as a fallback, and
+-- refreshes overlays from GetDisplayState() on DISPLAY_UPDATED.
 local addonName, addon = ...
 addon.UI = addon.UI or {}
 local UI = addon.UI
+local L = addon.L
 
-local frame
-local body
+local initialized = false
 
-local function EnsureFrame()
-    if frame then
-        return frame
+function UI.EnsureWorldMapLoaded()
+    if WorldMapFrame then
+        return true
     end
-    local template = BackdropTemplateMixin and "BackdropTemplate" or nil
-    frame = CreateFrame("Frame", "WayorderDebugFrame", UIParent, template)
-    frame:SetSize(360, 420)
-    frame:SetPoint("RIGHT", UIParent, "RIGHT", -40, 0)
-    frame:SetFrameStrata("DIALOG")
-    frame:SetMovable(true)
-    frame:EnableMouse(true)
-    frame:RegisterForDrag("LeftButton")
-    frame:SetScript("OnDragStart", frame.StartMoving)
-    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
-    if frame.SetBackdrop then
-        frame:SetBackdrop({
-            bgFile = "Interface\\Buttons\\WHITE8x8",
-            edgeFile = "Interface\\Buttons\\WHITE8x8",
-            edgeSize = 1,
-        })
-        frame:SetBackdropColor(0, 0, 0, 0.80)
-        frame:SetBackdropBorderColor(0.4, 0.6, 0.8, 0.9)
+    if C_AddOns and C_AddOns.LoadAddOn then
+        pcall(C_AddOns.LoadAddOn, "Blizzard_WorldMap")
+    elseif LoadAddOn then
+        pcall(LoadAddOn, "Blizzard_WorldMap")
     end
-
-    local title = frame:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    title:SetPoint("TOPLEFT", 12, -10)
-    title:SetText("Wayorder 调试")
-
-    local close = CreateFrame("Button", nil, frame, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", 0, 0)
-    close:SetScript("OnClick", function()
-        frame:Hide()
-    end)
-
-    local function MakeButton(text, x, y, click)
-        local b = CreateFrame("Button", nil, frame, "UIPanelButtonTemplate")
-        b:SetSize(80, 22)
-        b:SetPoint("TOPLEFT", x, y)
-        b:SetText(text)
-        b:SetScript("OnClick", click)
-        return b
-    end
-
-    MakeButton("刷新", 12, -36, function()
-        addon.Destinations.RefreshQuestStops()
-        UI.Refresh()
-    end)
-    MakeButton("请求路线", 98, -36, function()
-        addon.RouteData.RequestRoute()
-        UI.Refresh()
-    end)
-    MakeButton("设路点", 184, -36, function()
-        addon.Waypoints.SetToStop(addon.Destinations.GetFocus())
-        UI.Refresh()
-    end)
-    MakeButton("清除路点", 270, -36, function()
-        addon.Waypoints.Clear()
-        UI.Refresh()
-    end)
-
-    body = frame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    body:SetPoint("TOPLEFT", 12, -66)
-    body:SetPoint("BOTTOMRIGHT", -12, 12)
-    body:SetJustifyH("LEFT")
-    body:SetJustifyV("TOP")
-    if body.SetWordWrap then
-        body:SetWordWrap(true)
-    end
-
-    frame:Hide()
-    return frame
+    return WorldMapFrame ~= nil
 end
 
-local function LinesForState(state)
-    local lines = {}
-    local function add(s)
-        table.insert(lines, s)
+function UI.OpenWorldMap()
+    UI.EnsureWorldMapLoaded()
+    if not WorldMapFrame then
+        return false
     end
-    add(string.format("开关：%s    合约：%s", state.enabled and "开" or "关", state.contractVersion))
-    add(string.format("停靠点：%d / 默认 %d / 硬顶 %d", state.stopLimit.count, state.stopLimit.defaultLimit, state.stopLimit.hardLimit))
-    add("")
-    add("目的地选择：")
-    if #state.destinations == 0 then
-        add("  （空）用 /wayorder list 然后 add <序号>")
-    else
-        local i
-        for i = 1, #state.destinations do
-            local d = state.destinations[i]
-            local mark = d.isFocus and ">" or " "
-            local coord = " " .. addon.Util.FormatCoords(d)
-            add(string.format("%s %d. %s [%s]%s", mark, i, d.label or d.title or "?", d.id or d.stopId, coord))
+    if WorldMapFrame:IsShown() then
+        return true
+    end
+    if OpenWorldMap then
+        OpenWorldMap()
+        if WorldMapFrame:IsShown() then
+            return true
         end
     end
-    add("")
-    if state.needsApproximateConfirmation then
-        add("9–12 停靠：请先 /wayorder route confirm，或缩到 8 个以内。")
+    if ShowUIPanel then
+        ShowUIPanel(WorldMapFrame)
+        if WorldMapFrame:IsShown() then
+            return true
+        end
     end
-    if state.alternatives and #state.alternatives > 0 then
-        add("备选路线（/wayorder pick 1|2|3）：")
+    if ToggleWorldMap then
+        ToggleWorldMap()
+    end
+    return WorldMapFrame:IsShown()
+end
+
+function UI.ShouldShowOverlays(state)
+    state = state or UI.GetDisplayState()
+    if not state or not state.enabled then
+        return false
+    end
+    if UI.IsArrivalDismissed and UI.IsArrivalDismissed() then
+        return false
+    end
+    local status = state.status or (state.route and state.route.status)
+    return status == "ok"
+end
+
+function UI.PlanRoute(opts)
+    opts = opts or {}
+    local count = addon.Destinations.Count()
+    if count <= addon.SOFT_STOP_LIMIT then
+        addon.RouteData.SetAllowApproximate(false)
+    end
+    if opts.confirm then
+        addon.RouteData.SetAllowApproximate(true)
+    end
+    UI.ResetArrivalState()
+    local result, bundle = addon.RouteData.RequestRoute({
+        allowApproximateOrder = opts.confirm or nil,
+    })
+    if bundle and bundle.needsApproximateConfirmation then
+        return result, bundle
+    end
+    if result and (result.status == "ok" or result.ok) then
+        addon.Waypoints.SetToCurrentSegment()
+    end
+    return result, bundle
+end
+
+local replanning = false
+
+-- Drop arrived stops, then plan the remainder from the player's new origin.
+function UI.ReplanRemaining(opts)
+    if replanning then
+        return
+    end
+    opts = opts or {}
+    replanning = true
+    local ok, err = pcall(function()
+        local state = UI.GetDisplayState()
+        local stops = state.stops or {}
         local i
-        for i = 1, #state.alternatives do
-            local a = state.alternatives[i]
-            local mark = a.selected and " [当前]" or ""
-            local est = a.totalEstSeconds
-            local estText = (est == nil) and "含无法计时路段" or (tostring(math.floor((est or 0) / 60 + 0.5)) .. " 分钟级")
-            add(string.format("  %d.%s %s（%s）", i, mark, a.title or "?", estText))
-            if a.traits and #a.traits > 0 then
-                add("     特点：" .. table.concat(a.traits, "；"))
+        -- Walk backwards so Destinations.Remove by id stays valid.
+        for i = #stops, 1, -1 do
+            if stops[i].status == "visited" then
+                addon.Destinations.Remove(stops[i].id)
             end
         end
-    end
-    local route = state.route
-    if not route then
-        add("路线：尚未请求。/wayorder route")
-    elseif route.status == "ok" or route.ok then
-        add("路线状态：ok")
-        add("访问顺序：" .. table.concat(state.visitOrder or {}, " -> "))
-        if state.stops and #state.stops > 0 then
-            local i
-            for i = 1, #state.stops do
-                local s = state.stops[i]
-                add(string.format("  %s %s（%s）", s.statusLabel or s.status, s.label or s.id, s.id))
-            end
+        if addon.Destinations.Count() > 0 then
+            UI.PlanRoute(opts)
         end
-        local segs = state.segments or {}
-        local i, j
-        for i = 1, #segs do
-            local legs = segs[i].legs or {}
-            for j = 1, #legs do
-                local leg = legs[j]
-                local conf = leg.confidence or segs[i].confidence or ""
-                local tag = (conf == "provisional") and " 〔暂定〕" or ""
-                add(string.format("  段%d [%s/%s]%s %s", j, leg.mode or "?", conf, tag, leg.instruction or ""))
-            end
+    end)
+    replanning = false
+    if not ok then
+        error(err)
+    end
+end
+
+function UI.PickAlternative(indexOrId)
+    local chosen = addon.RouteData.Pick(indexOrId)
+    if not chosen then
+        addon.Util.Print(L.ROUTE_NO_ALTS)
+        return nil
+    end
+    -- Same post-pick path as /wayorder pick: switch display, then set the
+    -- official waypoint from the new current segment.
+    addon.Waypoints.SetToCurrentSegment()
+    return chosen
+end
+
+function UI.AddMapPin()
+    local pin = addon.Waypoints.GetCurrentUserPoint()
+    if not pin then
+        addon.Util.Print(L.NEED_PIN)
+        if UI.IsPanelShown and UI.IsPanelShown() then
+            -- Leave the existing panel message; Destinations did not change.
         end
-    else
-        add("路线：未完成  原因 " .. tostring(route.reason or route.status or "?"))
-        add(route.message or "")
-        local missing = route.missingCoords or {}
-        local i
-        for i = 1, #missing do
-            add(string.format("  缺坐标：%s %s", missing[i].stopId, missing[i].title or ""))
+        return false
+    end
+    local ok, reason = addon.Destinations.AddMapPoint(pin.uiMapID, pin.x, pin.y, "地图选点")
+    if not ok and reason == "HARD_LIMIT" then
+        addon.Util.Print(L.HARD_LIMIT)
+    elseif not ok and reason == "ALREADY" then
+        addon.Util.Print(L.ALREADY)
+    elseif ok then
+        addon.Util.Print(L.ADDED)
+        if reason == "SOFT_LIMIT" then
+            addon.Util.Print(L.SOFT_LIMIT)
         end
     end
-    add("")
-    add("大地图全程：visitOrder " .. tostring(#(state.worldMapRoute.visitOrder or {})) .. " / segments " .. tostring(#(state.worldMapRoute.segments or {})))
-    if state.minimap.currentSegment then
-        local cs = state.minimap.currentSegment
-        add("小地图当前段：" .. tostring(cs.fromStopId or "?") .. " -> " .. tostring(cs.toStopId or state.minimap.currentStopId or ""))
-    else
-        add("小地图当前段：尚无规划段（" .. tostring(state.minimap.currentStopId or "无") .. "）")
+    return ok
+end
+
+function UI.AddHere()
+    local pos = addon.Util.GetPlayerMapPosition()
+    if not pos or pos.x == nil then
+        addon.Util.Print(L.NEED_POS)
+        return false
     end
-    add("路点：" .. (state.waypoint.message or (state.waypoint.hasUserWaypoint and "有官方路点" or "无")))
-    if state.arrow.visible and state.arrow.deviation then
-        add(string.format("箭头：偏离 %.0f°", state.arrow.deviation * 180 / math.pi))
-    else
-        add("箭头：隐藏（" .. tostring(state.arrow.hiddenReason or "NO_TARGET") .. "）")
+    local ok, reason = addon.Destinations.AddMapPoint(pos.uiMapID, pos.x, pos.y, "当前位置")
+    if not ok and reason == "HARD_LIMIT" then
+        addon.Util.Print(L.HARD_LIMIT)
+    elseif ok then
+        addon.Util.Print(L.ADDED)
+        if reason == "SOFT_LIMIT" then
+            addon.Util.Print(L.SOFT_LIMIT)
+        end
     end
-    add("偏离不强制拉回：forceReroute=" .. tostring(state.offRoute.forceReroute))
-    return table.concat(lines, "\n")
+    return ok
+end
+
+function UI.OpenSelector()
+    UI.Init()
+    UI.OpenWorldMap()
+    UI.ShowPanel()
 end
 
 function UI.Refresh()
-    if not frame or not frame:IsShown() then
+    if not initialized then
         return
     end
-    local state = UI.GetDisplayState()
-    if body then
-        body:SetText(LinesForState(state))
-    end
+    UI.RefreshPanel()
+    UI.RefreshWorldMap()
+    UI.RefreshMinimap()
+    UI.RefreshHintBar()
+    UI.RefreshMapChip()
 end
 
-function UI.Toggle()
-    EnsureFrame()
-    if frame:IsShown() then
-        frame:Hide()
-    else
-        frame:Show()
-        UI.Refresh()
+function UI.OnTick()
+    if not initialized then
+        return
     end
+    -- Position-sensitive pieces only; the panel is event-driven.
+    UI.RefreshMinimap()
+    UI.RefreshHintBar()
 end
 
 function UI.Show()
-    EnsureFrame()
-    frame:Show()
+    UI.OpenSelector()
+end
+
+function UI.Toggle()
+    UI.Init()
+    if UI.IsPanelShown() then
+        UI.HidePanel()
+        return
+    end
+    UI.OpenSelector()
+end
+
+function UI.Init()
+    if initialized then
+        return
+    end
+    initialized = true
+    UI.InitWorldMap()
+    UI.InitMinimap()
+    UI.InitHintBar()
     UI.Refresh()
 end
 

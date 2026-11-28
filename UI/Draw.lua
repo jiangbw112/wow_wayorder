@@ -1,0 +1,323 @@
+-- Wayorder: shared overlay helpers (colors, projection, copy). No drawing here.
+local addonName, addon = ...
+addon.UI = addon.UI or {}
+local UI = addon.UI
+local L = addon.L
+
+local Draw = {}
+UI.Draw = Draw
+
+Draw.MODE_STYLE = {
+    walk = { r = 0.35, g = 0.75, b = 1.00, dashOn = 0, dashOff = 0 },
+    ride = { r = 0.35, g = 0.75, b = 1.00, dashOn = 0, dashOff = 0 },
+    flight = { r = 0.95, g = 0.72, b = 0.22, dashOn = 10, dashOff = 5 },
+    boat = { r = 0.30, g = 0.82, b = 0.52, dashOn = 5, dashOff = 5 },
+    zeppelin = { r = 0.30, g = 0.82, b = 0.52, dashOn = 5, dashOff = 5 },
+    tram = { r = 0.72, g = 0.55, b = 0.95, dashOn = 2, dashOff = 6 },
+    portal = { r = 0.72, g = 0.55, b = 0.95, dashOn = 2, dashOff = 6 },
+}
+
+Draw.PROFILE_STYLE = {
+    fastest = { r = 0.95, g = 0.72, b = 0.28 },
+    fewer_transfers = { r = 0.40, g = 0.72, b = 0.95 },
+    avoid_hostile = { r = 0.95, g = 0.55, b = 0.30 },
+}
+
+Draw.PROVISIONAL_ALPHA = 0.50
+Draw.SOLID_ALPHA = 0.95
+
+local MODE_FALLBACK = {
+    walk = "UI_INSTRUCTION_WALK",
+    ride = "UI_INSTRUCTION_RIDE",
+    flight = "UI_INSTRUCTION_FLIGHT",
+    boat = "UI_INSTRUCTION_BOAT",
+    zeppelin = "UI_INSTRUCTION_ZEPPELIN",
+    tram = "UI_INSTRUCTION_TRAM",
+    portal = "UI_INSTRUCTION_PORTAL",
+}
+
+function Draw.ModeStyle(mode)
+    return Draw.MODE_STYLE[mode or ""] or Draw.MODE_STYLE.walk
+end
+
+function Draw.ProfileStyle(profile)
+    return Draw.PROFILE_STYLE[profile or ""] or Draw.PROFILE_STYLE.fastest
+end
+
+function Draw.ProfileLabel(profile)
+    if profile == "fewer_transfers" then
+        return L.UI_PROFILE_TRANSFERS
+    end
+    if profile == "avoid_hostile" then
+        return L.UI_PROFILE_HOSTILE
+    end
+    if profile == "fastest" then
+        return L.UI_PROFILE_FASTEST
+    end
+    return profile or ""
+end
+
+function Draw.InstructionForLeg(leg)
+    if not leg then
+        return ""
+    end
+    if type(leg.instruction) == "string" and leg.instruction ~= "" then
+        return leg.instruction
+    end
+    local key = MODE_FALLBACK[leg.mode or ""]
+    if key and L[key] then
+        return L[key]
+    end
+    return L.UI_INSTRUCTION_WALK
+end
+
+function Draw.CurrentInstruction(state)
+    if not state or not state.minimap or not state.minimap.currentSegment then
+        return nil
+    end
+    local legs = state.minimap.currentSegment.legs
+    if not legs or #legs == 0 then
+        return nil
+    end
+    return Draw.InstructionForLeg(legs[1])
+end
+
+function Draw.FormatDuration(seconds)
+    if seconds == nil then
+        return L.UI_EST_NONE
+    end
+    local n = tonumber(seconds)
+    if not n then
+        return L.UI_EST_NONE
+    end
+    if n < 60 then
+        return L.UI_EST_UNDER_MIN
+    end
+    return string.format(L.UI_EST_MINUTES, math.floor(n / 60 + 0.5))
+end
+
+function Draw.FormatAltDuration(seconds)
+    if seconds == nil then
+        return L.UI_EST_UNTIMED
+    end
+    return Draw.FormatDuration(seconds)
+end
+
+function Draw.WarningKind(w)
+    if type(w) == "string" then
+        return w
+    end
+    if type(w) == "table" then
+        return w.kind or w[1]
+    end
+    return nil
+end
+
+function Draw.IsHostileWarning(kind)
+    return kind == "danger_zone" or kind == "hostile_nearby" or kind == "pvp_zone"
+end
+
+function Draw.CollectHostileWarnings(segments)
+    local marks = {}
+    if not segments then
+        return marks
+    end
+    local i, j, k
+    for i = 1, #segments do
+        local seg = segments[i]
+        local seen = false
+        local function consider(list, from, to)
+            if seen or not list then
+                return
+            end
+            for k = 1, #list do
+                if Draw.IsHostileWarning(Draw.WarningKind(list[k])) then
+                    marks[#marks + 1] = { from = from, to = to, kind = Draw.WarningKind(list[k]) }
+                    seen = true
+                    return
+                end
+            end
+        end
+        local legs = seg.legs or {}
+        consider(seg.warnings, legs[1] and legs[1].from, legs[#legs] and legs[#legs].to)
+        if not seen then
+            for j = 1, #legs do
+                consider(legs[j].warnings, legs[j].from, legs[j].to)
+                if seen then
+                    break
+                end
+            end
+        end
+    end
+    return marks
+end
+
+function Draw.MakeVector(x, y)
+    if CreateVector2D then
+        return CreateVector2D(x, y)
+    end
+    return { x = x, y = y }
+end
+
+-- Returns continentID, worldX (north), worldY (west).
+function Draw.WorldPos(mapId, x, y)
+    if not C_Map or not C_Map.GetWorldPosFromMapPos then
+        return nil
+    end
+    if not addon.Util.IsReadable(mapId) or not addon.Util.IsReadable(x) or not addon.Util.IsReadable(y) then
+        return nil
+    end
+    local continentID, worldPosition = C_Map.GetWorldPosFromMapPos(mapId, Draw.MakeVector(x, y))
+    local wx, wy = addon.Util.VectorXY(worldPosition)
+    if not addon.Util.IsReadable(continentID) or wx == nil then
+        return nil
+    end
+    return continentID, wx, wy
+end
+
+-- Project a stop/place in 0-1 coords onto targetMapId. Returns x, y or nil.
+function Draw.Project(mapId, x, y, targetMapId)
+    if not mapId or x == nil or y == nil or not targetMapId then
+        return nil
+    end
+    if not addon.Util.IsReadable(mapId) or not addon.Util.IsReadable(x) or not addon.Util.IsReadable(y) then
+        return nil
+    end
+    if mapId == targetMapId then
+        return x, y
+    end
+    if not C_Map or not C_Map.GetMapPosFromWorldPos then
+        return nil
+    end
+    local continentID, wx, wy = Draw.WorldPos(mapId, x, y)
+    if not continentID then
+        return nil
+    end
+    local _, mapPos = C_Map.GetMapPosFromWorldPos(continentID, Draw.MakeVector(wx, wy), targetMapId)
+    local px, py = addon.Util.VectorXY(mapPos)
+    if px == nil then
+        return nil
+    end
+    return px, py
+end
+
+function Draw.PlaceOf(leg, which)
+    local p = leg and leg[which]
+    if p and p.mapId and p.x ~= nil and p.y ~= nil then
+        return p
+    end
+    if which == "to" and leg then
+        if (leg.mapId or leg.uiMapID) and leg.x ~= nil and leg.y ~= nil then
+            return { mapId = leg.mapId or leg.uiMapID, x = leg.x, y = leg.y, label = leg.label }
+        end
+    end
+    return p
+end
+
+function Draw.LegPath(leg)
+    local points = {}
+    local path = leg and leg.pathPoints
+    if type(path) == "table" and #path >= 2 then
+        local i
+        for i = 1, #path do
+            local p = path[i]
+            local mapId = p.mapId or p.uiMapID
+            if mapId and p.x ~= nil and p.y ~= nil then
+                points[#points + 1] = { mapId = mapId, x = p.x, y = p.y }
+            end
+        end
+    end
+    if #points < 2 then
+        local from = Draw.PlaceOf(leg, "from")
+        local to = Draw.PlaceOf(leg, "to")
+        points = {}
+        if from and from.mapId and from.x ~= nil and from.y ~= nil then
+            points[1] = { mapId = from.mapId, x = from.x, y = from.y }
+        end
+        if to and to.mapId and to.x ~= nil and to.y ~= nil then
+            points[#points + 1] = { mapId = to.mapId, x = to.x, y = to.y }
+        end
+    end
+    return points
+end
+
+-- Distance in yards from a world point to a segment, or nil if continents differ.
+function Draw.DistanceToSegmentYards(playerMap, px, py, from, to)
+    local pc, pwx, pwy = Draw.WorldPos(playerMap, px, py)
+    if not pc or not from or not to then
+        return nil
+    end
+    local ac, awx, awy = Draw.WorldPos(from.mapId or from.uiMapID, from.x, from.y)
+    local bc, bwx, bwy = Draw.WorldPos(to.mapId or to.uiMapID, to.x, to.y)
+    if not ac or not bc or ac ~= pc or bc ~= pc then
+        return nil
+    end
+    local abx, aby = bwx - awx, bwy - awy
+    local len2 = abx * abx + aby * aby
+    if len2 < 1e-4 then
+        local dx, dy = pwx - awx, pwy - awy
+        return math.sqrt(dx * dx + dy * dy)
+    end
+    local t = ((pwx - awx) * abx + (pwy - awy) * aby) / len2
+    if t < 0 then
+        t = 0
+    elseif t > 1 then
+        t = 1
+    end
+    local qx, qy = awx + t * abx, awy + t * aby
+    local dx, dy = pwx - qx, pwy - qy
+    return math.sqrt(dx * dx + dy * dy)
+end
+
+function Draw.OffRouteYards(state)
+    if not state or not state.minimap or not state.minimap.currentSegment then
+        return nil
+    end
+    local pos = addon.Util.GetPlayerMapPosition()
+    if not pos or pos.x == nil or pos.y == nil then
+        return nil
+    end
+    local best
+    local legs = state.minimap.currentSegment.legs or {}
+    local i
+    for i = 1, #legs do
+        local d = Draw.DistanceToSegmentYards(pos.uiMapID, pos.x, pos.y, Draw.PlaceOf(legs[i], "from"), Draw.PlaceOf(legs[i], "to"))
+        if d and (best == nil or d < best) then
+            best = d
+        end
+    end
+    return best
+end
+
+function Draw.SourceLabel(source)
+    if source == "quest_objective" or source == "quest_progress" then
+        return L.UI_SOURCE_OBJECTIVE
+    end
+    if source == "user" or source == "map_point" then
+        return L.UI_SOURCE_USER
+    end
+    return L.UI_SOURCE_TURNIN
+end
+
+function Draw.ApplyBackdrop(frame, r, g, b, a, br, bg, bb, ba)
+    if not frame.SetBackdrop then
+        return
+    end
+    frame:SetBackdrop({
+        bgFile = "Interface\\Buttons\\WHITE8x8",
+        edgeFile = "Interface\\Buttons\\WHITE8x8",
+        edgeSize = 1,
+    })
+    frame:SetBackdropColor(r or 0.07, g or 0.08, b or 0.10, a or 0.92)
+    frame:SetBackdropBorderColor(br or 0.38, bg or 0.45, bb or 0.52, ba or 0.90)
+end
+
+function Draw.NewButton(parent, text, width, height, click)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(width or 100, height or 22)
+    b:SetText(text or "")
+    b:SetScript("OnClick", click)
+    return b
+end
+
+return Draw

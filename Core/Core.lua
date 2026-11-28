@@ -10,17 +10,27 @@ function addon.GetEnabled()
     return enabled
 end
 
-function addon.SetEnabled(value)
+function addon.SetEnabled(value, opts)
+    opts = opts or {}
     enabled = not not value
     if WayorderDB then
         WayorderDB.enabled = enabled
     end
-    Util.Notify("DISPLAY_UPDATED")
     if enabled then
-        Util.Print(L.ENABLED)
+        if addon.UI and addon.UI.ResetArrivalState then
+            addon.UI.ResetArrivalState()
+        end
+        addon.Waypoints.SetToCurrentSegment()
+        if not opts.silent then
+            Util.Print(L.ENABLED)
+        end
     else
-        Util.Print(L.DISABLED)
+        addon.Waypoints.ClearIfOwned()
+        if not opts.silent then
+            Util.Print(L.DISABLED)
+        end
     end
+    Util.Notify("DISPLAY_UPDATED")
 end
 
 local function PrintQuestList(includeProgress)
@@ -160,25 +170,9 @@ local function PrintRouteResult(result, heading)
 end
 
 local function ApplyCurrentWaypoint()
-    local state = addon.UI.GetDisplayState()
-    local seg = state.minimap and state.minimap.currentSegment
-    if not seg or not seg.legs then
-        return
-    end
-    local j
-    for j = #seg.legs, 1, -1 do
-        local leg = seg.legs[j]
-        local to = leg.to or {}
-        local mapId = to.mapId or leg.uiMapID
-        local x = to.x or leg.x
-        local y = to.y or leg.y
-        if mapId and x and y then
-            local ok, reason, result = addon.Waypoints.SetToCoords(mapId, x, y)
-            if result and result.message then
-                Util.Print(result.message)
-            end
-            return
-        end
+    local ok, reason, result = addon.Waypoints.SetToCurrentSegment()
+    if result and result.message then
+        Util.Print(result.message)
     end
 end
 
@@ -343,7 +337,11 @@ end
 
 local function OnSlash(msg)
     msg = Util.Trim(msg)
-    if msg == "" or msg == "help" then
+    if msg == "" then
+        addon.UI.OpenSelector()
+        return
+    end
+    if msg == "help" then
         Util.Print(L.HELP)
         PrintStatus()
         return
@@ -502,6 +500,12 @@ events:SetScript("OnEvent", function(self, event, arg1)
             BindQuestieLifecycle()
             return
         end
+        if arg1 == "Blizzard_WorldMap" then
+            if addon.UI and addon.UI.InitWorldMap then
+                addon.UI.InitWorldMap()
+            end
+            return
+        end
         if arg1 ~= addonName then
             return
         end
@@ -515,11 +519,15 @@ events:SetScript("OnEvent", function(self, event, arg1)
     elseif event == "PLAYER_LOGIN" then
         addon.Destinations.RefreshQuestStops()
         BindQuestieLifecycle()
-        Util.Print(string.format("已加载 %s。%s", addon.Version, L.HELP))
+        if addon.UI and addon.UI.Init then
+            addon.UI.Init()
+        end
+        Util.Print(string.format("已加载 %s。打开世界地图后可用航线面板勾选停靠并规划。%s", addon.Version, L.HELP))
     elseif event == "QUEST_LOG_UPDATE" or event == "QUEST_WATCH_UPDATE" or event == "WAYPOINT_UPDATE" then
         local changed = addon.Destinations.RefreshQuestStops()
         MaybeReplan(changed)
     elseif event == "USER_WAYPOINT_UPDATED" then
+        addon.Waypoints.OnUserWaypointUpdated()
         Util.Notify("DISPLAY_UPDATED")
     elseif event == "TAXIMAP_OPENED" then
         addon.Taxi.OnTaximapOpened(arg1)
