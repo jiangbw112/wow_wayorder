@@ -224,6 +224,9 @@ Detours (Phase 1 incremental; does not change 0.1 main fields):
     reason "cost_increase". If only a subset pass, those stops are marked.
     A far last stop that uniquely adds >= 20% on top of the other targets
     is marked: it is out of the way of the rest, even if visited last.
+    If more than half the stops would pass 20% and every stop shares the
+    origin's map, cost_increase is also suppressed: endpoints of a tight
+    same-map cluster are not distinctive detours. Reversal reasons still apply.
 
   Cross-zone / cross-continent reversal (testable, using the chosen
   visitOrder plus the origin):
@@ -256,6 +259,42 @@ Detours (Phase 1 incremental; does not change 0.1 main fields):
     segments/legs of an ok result have isDetour = false. This is the
     stretch the UI should highlight for that detour.
 
+Land fallback and sea crossings (Phase 1 incremental; does not change
+0.1 main fields or bump the major version):
+  Origin and every checked stop that has coordinates must be joinable
+  on land when they are on the same continent (or a continent is
+  unknown -- do not treat that as a confirmed ocean crossing). Same-map
+  pairs with coordinates get a direct walk or ride edge and must not
+  depend on a static flight point to become connected. Ground mode
+  follows the existing level rule (walk below 40, ride at 40+).
+  Cross-zone land legs are a coarse fallback: confidence is
+  provisional, estSeconds stays nil (do not invent travel seconds),
+  internal cost is several default-zone widths at ground speed, and a
+  warning says this is not a terrain mesh and the player may need to
+  pathfind. Do not invent coordinates or a road network.
+
+  Crossing the sea is not a failure reason. If the player is inland,
+  plan walk/ride to a known dock or boat/zeppelin endpoint that already
+  has verified coordinates, then a recorded boat/zeppelin/portal leg.
+  Unused or coordinate-less docks are not given invented positions.
+  When a recorded crossing exists, use it. When transit data is
+  incomplete but both continents have verified sea endpoints, add a
+  provisional untimed boat suggestion between those existing points
+  after the land-to-port legs -- still not an invented dock. Hard-avoid
+  (enemy capital / enemy flight point / guarded outpost) is still
+  applied first so official transport prefers to go around; if that
+  disconnects the graph, offer a land fallback with a danger_zone
+  warning instead of status infeasible. Mid-route danger remains
+  warn-only and does not rewrite the path.
+
+  status infeasible / NO_PATH is reserved for cases where the planner
+  still cannot join the stops from verified data -- for example there
+  is no verified-coordinate port, usable recorded route, or portal
+  that can reach another continent, and a land fallback is not
+  applicable. The message must say what is missing (need a known port
+  or portal; docks will not be invented). Do not say only that "no
+  route exists" or that the transport graph has no path.
+
 currentStopIndex and currentLegIndex are NOT part of this contract. The
 display layer should derive the current stop/leg from visitOrder and the
 player's position. The planner may fill currentLegIndex = 1 as a temporary
@@ -267,8 +306,13 @@ Reasons:
   MISSING_COORDS      no stop has usable coordinates  -> status infeasible
   STOP_LIMIT_EXCEEDED more than the hard cap          -> status over_cap
   NO_PLAYER_POSITION  player map position unreadable
-  NO_PATH             no suggestion path with current data / hard avoid
-  HOSTILE_BLOCK       blocked by enemy capital / flight point / guarded outpost
+  NO_PATH             cannot form a suggestion from verified coords and
+                      transport data (not a generic "no route exists";
+                      see Land fallback below). Hard-avoid alone must not
+                      produce this when a land fallback is possible.
+  HOSTILE_BLOCK       reserved; hard-avoid of enemy capitals / flight
+                      points / guarded outposts no longer fails the whole
+                      route when a warned land fallback can be offered
   PLANNER_ERROR       internal error; visitOrder left empty
 
 Planner.Plan(request, profileName?) still returns one RouteResult, which

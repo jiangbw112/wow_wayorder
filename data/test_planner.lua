@@ -1010,6 +1010,139 @@ local farRec = detourById({ detourStops = at }, "far")
 check("at 20% marked cost_increase", farRec and hasReason(farRec, "cost_increase") and farRec.costRatio and farRec.costRatio + 1e-12 >= 0.20, farRec and tostring(farRec.costRatio))
 check("threshold case keeps the stop in the evaluation list", farRec ~= nil)
 
+-- ---------------------------------------------------------------------------
+-- Land fallback and sea crossings
+-- ---------------------------------------------------------------------------
+local function warningHas(result, needle, kind)
+    local blobs = {}
+    local i, j
+    for i = 1, #(result.warnings or {}) do
+        blobs[#blobs + 1] = result.warnings[i].text or ""
+        if kind and result.warnings[i].kind == kind then
+            if not needle or (result.warnings[i].text or ""):find(needle, 1, true) then
+                return true
+            end
+        end
+    end
+    for i = 1, #(result.legs or {}) do
+        local ws = result.legs[i].warnings or {}
+        for j = 1, #ws do
+            blobs[#blobs + 1] = ws[j].text or ""
+            if kind and ws[j].kind == kind then
+                if not needle or (ws[j].text or ""):find(needle, 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+    if needle and not kind then
+        return table.concat(blobs, "\n"):find(needle, 1, true) ~= nil
+    end
+    return false
+end
+
+local function hasGround(modes)
+    return hasMode(modes, "walk") or hasMode(modes, "ride")
+end
+
+-- 1. Same map, both have coords, no static flight points needed.
+addon.Planner.SetMapInfo(9910, {
+    mapId = 9910,
+    zone = "WayorderTestGlade",
+    name = "WayorderTestGlade",
+    continent = "eastern_kingdoms",
+    widthYards = 4000,
+    heightYards = 4000,
+})
+r = addon.Planner.Plan({
+    origin = { mapId = 9910, x = 0.20, y = 0.20 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "user:glade", source = "user", label = "林中点", mapId = 9910, x = 0.80, y = 0.75 } },
+})
+modes, allText = collectModes(r)
+print("  same-map no-fp: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("same-map no-fp ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("same-map no-fp has walk/ride", hasGround(modes), table.concat(modes, ","))
+check("same-map no-fp no flight required", not hasMode(modes, "flight"), table.concat(modes, ","))
+check("same-map no-fp keeps the stop", r.visitOrder and #r.visitOrder == 1 and r.visitOrder[1] == "user:glade")
+
+-- 5. 0.1 main fields still present and mean the same.
+check("land-fallback 0.1 status field", r.status == "ok")
+check("land-fallback 0.1 visitOrder field", type(r.visitOrder) == "table")
+check("land-fallback 0.1 segments and legs", r.segments and r.segments[1] and r.segments[1].legs and #r.segments[1].legs >= 1)
+check("land-fallback 0.1 mode and confidence", r.segments[1].legs[1].mode and r.segments[1].legs[1].confidence)
+check("land-fallback 0.1 contractVersion", r.contractVersion == "0.1")
+
+-- 2. Same continent, no cross-zone flight/boat data: land fallback, not no_path.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+})
+modes, allText = collectModes(r)
+print("  sw-darkshire land fallback: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("same-continent missing transit is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("same-continent missing transit is walk/ride", hasGround(modes) and not hasMode(modes, "flight"), table.concat(modes, ","))
+check("same-continent missing transit not no_path", r.status ~= "infeasible" and r.reason ~= "NO_PATH")
+check("same-continent fallback is provisional or warned", warningHas(r, "陆上保底") or warningHas(r, "自行寻路") or (r.segments[1] and r.segments[1].legs[1].confidence == "provisional"), warningText(r))
+local crossEstInvented = false
+for i = 1, #(r.legs or {}) do
+    if r.legs[i].from and r.legs[i].to and r.legs[i].from.mapId and r.legs[i].to.mapId
+        and r.legs[i].from.mapId ~= r.legs[i].to.mapId
+        and (r.legs[i].mode == "walk" or r.legs[i].mode == "ride")
+        and r.legs[i].estSeconds ~= nil then
+        crossEstInvented = true
+    end
+end
+check("cross-zone land does not invent estSeconds", not crossEstInvented)
+
+-- 3. Inland player, destination across the sea: walk/ride to a port, then boat, not no_path.
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.64 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "quest:darn", source = "quest_turnin", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 } },
+})
+modes, allText = collectModes(r)
+print("  inland-elwynn to darn: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " msg=" .. tostring(r.message))
+check("inland-to-other-shore ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("inland-to-other-shore uses boat", hasMode(modes, "boat"), table.concat(modes, ","))
+check("inland-to-other-shore starts with land", hasGround(modes), table.concat(modes, ","))
+check("inland-to-other-shore is not no_path", r.status ~= "infeasible")
+local mentionsPort = (allText:find("港口", 1, true) or allText:find("码头", 1, true) or allText:find("奥伯丁", 1, true) or allText:find("暴风城", 1, true) or allText:find("米奈希尔", 1, true) or allText:find("乘船", 1, true))
+check("inland-to-other-shore mentions port or boat", mentionsPort, allText)
+check("inland-to-other-shore keeps dest", r.visitOrder and r.visitOrder[1] == "quest:darn")
+check("inland-to-other-shore wording not generic missing", not (r.message or ""):find("不存在路线", 1, true) and not (r.message or ""):find("找不到连接", 1, true))
+
+-- A walk/ride leg should appear before the first boat (inland, not already at dock).
+local firstBoat, firstGround = nil, nil
+for i = 1, #(r.legs or {}) do
+    if not firstGround and (r.legs[i].mode == "walk" or r.legs[i].mode == "ride") then
+        firstGround = i
+    end
+    if not firstBoat and r.legs[i].mode == "boat" then
+        firstBoat = i
+    end
+end
+check("inland route reaches a port before the boat", firstGround and firstBoat and firstGround < firstBoat, tostring(firstGround) .. " " .. tostring(firstBoat))
+
+-- 4. Hostile hard-avoid is the only official-transport obstacle: warned land, not infeasible.
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.64 },
+    player = { faction = "horde", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444, isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  horde elwynn-darkshire via avoided SW: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("hostile-only is not infeasible", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("hostile-only uses land not enemy flight", hasGround(modes) and not hasMode(modes, "flight"), table.concat(modes, ","))
+check("hostile-only has danger warning", warningHas(r, nil, "danger_zone") or warningHas(r, "硬限制") or warningHas(r, "敌对"), warningText(r))
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)

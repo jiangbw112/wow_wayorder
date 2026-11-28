@@ -25,6 +25,11 @@ local HEARTH_CAST_SECONDS = 10
 -- See EvaluateDetours: the 20% threshold is unchanged; a uniqueness guard
 -- prevents every stop on an even short tour from being flagged.
 local DETOUR_COST_RATIO = 0.20
+-- Coarse cross-zone land fallback: several default-zone widths at ground
+-- speed, used only as an internal ranking weight (never copied to estSeconds).
+-- Kept above a typical untimed flight hop so discovered flights stay preferred
+-- on the fastest profile.
+local CROSS_ZONE_WALK_ZONES = 3
 
 local mapInfoOverride = {}
 local zoneToMapId = {}
@@ -410,6 +415,64 @@ end
 
 local function HasCoords(n)
     return n and type(n.x) == "number" and type(n.y) == "number"
+end
+
+local function PlacesClose(a, b)
+    if not a or not b or a.mapId == nil or a.mapId ~= b.mapId then
+        return false
+    end
+    if not HasCoords(a) or not HasCoords(b) then
+        return false
+    end
+    local dx, dy = a.x - b.x, a.y - b.y
+    return (dx * dx + dy * dy) <= (ARRIVE_EPS * ARRIVE_EPS)
+end
+
+local function NearbyUndiscoveredFlight(place, byZone, byId, discovery)
+    if not place or place.mapId == nil then
+        return nil
+    end
+    local nodes = NodesInMap(place.mapId, byZone, byId)
+    local i
+    for i = 1, #nodes do
+        local nd = nodes[i]
+        if nd.kind == "flight" and HasCoords(nd) then
+            local nPlace = PlaceFromNode(nd, place.mapId)
+            if PlacesClose(place, nPlace) and (not discovery or discovery(nd.id) ~= "yes") then
+                return nd
+            end
+        end
+    end
+    return nil
+end
+
+-- Direct same-map walks can skip the static flight-master node. If a stop
+-- (or the origin) sits on an undiscovered flight master, still tell the
+-- player they can walk there to learn it.
+local function AnnotateLearnFlightWarnings(extra, segments, originPlace, stops, byZone, byId, discovery)
+    local function note(place)
+        local nd = NearbyUndiscoveredFlight(place, byZone, byId, discovery)
+        if nd then
+            AppendWarn(extra, "undiscovered_taxi", "此处飞行管理员尚未开通，可自行前往学习飞点；本次不会从这里安排飞行。")
+            return true
+        end
+        return false
+    end
+    note(originPlace)
+    local si, li
+    for si = 1, #(stops or {}) do
+        if note(PlaceFromStop(stops[si])) then
+            for li = 1, #(segments or {}) do
+                local seg = segments[li]
+                if seg.toStopId == stops[si].id or seg.fromStopId == stops[si].id then
+                    local j
+                    for j = 1, #(seg.legs or {}) do
+                        AppendWarn(seg.legs[j].warnings, "undiscovered_taxi", "此处飞行管理员尚未开通，可自行前往学习飞点；本次不会从这里安排飞行。")
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function YardDistance01(x1, y1, x2, y2, widthYards, heightYards)
@@ -1164,6 +1227,308 @@ local function ConnectVirtual(graph, virtId, place, resolved, level, pack, byId,
     -- Close snap: if a static node is almost the same point, add a cheap walk (already done).
 end
 
+local function NodeUsable(node, request, playerFaction, exceptionIds)
+    if not node or node.routable == false then
+        return false
+    end
+    if node.requiresClass then
+        if not request._playerClass or string.upper(request._playerClass) ~= string.upper(node.requiresClass) then
+            return false
+        end
+    end
+    if IsHardAvoidNode(node, playerFaction, exceptionIds) then
+        return false
+    end
+    return true
+end
+
+local function ContinentOfMap(mapId)
+    local info = Planner.ResolveMap(mapId)
+    return info and info.continent or nil
+end
+
+local function ResolveNodeMapId(node)
+    if not node then
+        return nil
+    end
+    return Planner.ResolveZoneMapId(node.zone) or Planner.ResolveZoneMapId(node.zoneCN)
+end
+
+local function NodeOnPlaceMap(node, place)
+    if not node or not place or place.mapId == nil then
+        return false
+    end
+    if ResolveNodeMapId(node) == place.mapId then
+        return true
+    end
+    return MapMatchesNode(Planner.ResolveMap(place.mapId), node)
+end
+
+-- same_map | same_continent | unknown_continent | different_continent
+local function LandReach(contA, mapA, contB, mapB)
+    if mapA ~= nil and mapB ~= nil and mapA == mapB then
+        return "same_map"
+    end
+    if contA and contB then
+        if contA == contB then
+            return "same_continent"
+        end
+        return "different_continent"
+    end
+    -- One or both continents unknown: do not treat as confirmed cross-ocean.
+    return "unknown_continent"
+end
+
+local function PathExists(graph, src, dest)
+    if not graph or not src or not dest then
+        return false
+    end
+    if src == dest then
+        return true
+    end
+    local dist = Dijkstra(graph, src)
+    return dist[dest] ~= nil
+end
+
+local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBlocked)
+    local speed, mode = GroundSpeed(level)
+    local warnings = {}
+    local labelTo = toPlace.label or "目的地"
+    local instruction
+    if mode == "ride" then
+        instruction = "骑乘前往" .. labelTo
+    else
+        instruction = "步行前往" .. labelTo
+    end
+    AppendWarn(warnings, "untimed", "这段跨区步行/骑乘没有可用计时，不虚构旅行秒数。")
+    AppendWarn(warnings, "low_confidence", "这是粗略陆上保底，不是地形级路网，可能需要自行寻路。")
+    if kind == "unknown_continent" then
+        AppendWarn(warnings, "low_confidence", "未能确认两端是否同一大陆，先给出陆上保底，请以游戏内为准。")
+    end
+    if hostileBlocked then
+        AppendWarn(warnings, "danger_zone", "常规交通被敌对区域硬限制挡住，已改为陆上保底，请自行判断风险。")
+    end
+    return {
+        mode = mode,
+        from = fromPlace,
+        to = toPlace,
+        instruction = instruction,
+        estSeconds = nil,
+        goldCost = "unknown",
+        confidence = "provisional",
+        requiresDiscovered = false,
+        oneWay = false,
+        warnings = warnings,
+        _weight = (DEFAULT_ZONE_YARDS * CROSS_ZONE_WALK_ZONES) / speed,
+        _walkFallback = true,
+        _fallbackKind = kind,
+    }
+end
+
+-- Land edges among virtual points, and from those points to same-continent
+-- static nodes that already have coordinates (so an inland player can walk or
+-- ride to a known dock and then take a recorded boat). Never invents places.
+local function AddLandFallbacks(graph, newVirts, allVirts, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
+    if not newVirts or #newVirts == 0 then
+        return
+    end
+    allVirts = allVirts or newVirts
+    local function addPair(a, b, kind, hostileBlocked)
+        if kind == "different_continent" or not kind then
+            return
+        end
+        if not HasCoords(a.place) or not HasCoords(b.place) then
+            return
+        end
+        local e1, e2
+        if kind == "same_map" then
+            local resolved = Planner.ResolveMap(a.place.mapId) or Planner.ResolveMap(b.place.mapId)
+            e1 = MakeWalkEdge(a.place, b.place, resolved, level)
+            e2 = MakeWalkEdge(b.place, a.place, resolved, level)
+        else
+            e1 = MakeLandFallbackEdge(a.place, b.place, kind, level, hostileBlocked)
+            e2 = MakeLandFallbackEdge(b.place, a.place, kind, level, hostileBlocked)
+        end
+        AddEdge(graph, a.id, b.id, e1)
+        AddEdge(graph, b.id, a.id, e2)
+    end
+    local i, j
+    -- Direct land among virtuals: same-map always, same/unknown continent as fallback.
+    for i = 1, #newVirts do
+        for j = 1, #allVirts do
+            local a, b = newVirts[i], allVirts[j]
+            if a.id ~= b.id then
+                local already = false
+                local k
+                for k = 1, i - 1 do
+                    if newVirts[k].id == b.id then
+                        -- Pair was added when b was in newVirts earlier this call,
+                        -- or will be added from the other side only once via i<j
+                        already = true
+                    end
+                end
+                if not already then
+                    local kind = LandReach(ContinentOfMap(a.place.mapId), a.place.mapId, ContinentOfMap(b.place.mapId), b.place.mapId)
+                    local hostile = hostilePair and hostilePair(a.id, b.id) or false
+                    addPair(a, b, kind, hostile)
+                end
+            end
+        end
+    end
+    -- Virtuals to same-continent (or unknown) static nodes with verified coords.
+    local ni
+    for i = 1, #newVirts do
+        local virt = newVirts[i]
+        local vCont = ContinentOfMap(virt.place.mapId)
+        for ni = 1, #(pack.nodes or {}) do
+            local n = pack.nodes[ni]
+            if NodeUsable(n, request, playerFaction, exceptionIds) and HasCoords(n) and not NodeOnPlaceMap(n, virt.place) then
+                local nMap = ResolveNodeMapId(n)
+                local kind = LandReach(vCont, virt.place.mapId, n.continent, nMap)
+                if kind == "same_continent" or kind == "unknown_continent" then
+                    local nPlace = PlaceFromNode(n, nMap)
+                    nPlace.label = n.nameCN or n.name or nPlace.label
+                    local hostile = false
+                    local e1 = MakeLandFallbackEdge(virt.place, nPlace, kind, level, hostile)
+                    local e2 = MakeLandFallbackEdge(nPlace, virt.place, kind, level, hostile)
+                    ApplyHostileWeight(e1, n, playerFaction, profile, request)
+                    AddEdge(graph, virt.id, n.id, e1)
+                    AddEdge(graph, n.id, virt.id, e2)
+                end
+            end
+        end
+    end
+end
+
+local function SeaEndpointIds(pack)
+    local ids = {}
+    local i
+    for i = 1, #(pack.nodes or {}) do
+        local n = pack.nodes[i]
+        if n.kind == "dock" and HasCoords(n) then
+            ids[n.id] = true
+        end
+    end
+    for i = 1, #(pack.transitEdges or {}) do
+        local e = pack.transitEdges[i]
+        if e.mode == "boat" or e.mode == "zeppelin" or e.mode == "portal" then
+            local fromN = nil
+            local toN = nil
+            -- filled by caller via byId if needed; mark ids here
+            if e["from"] then
+                ids[e["from"]] = ids[e["from"]] or "transit"
+            end
+            if e["to"] then
+                ids[e["to"]] = ids[e["to"]] or "transit"
+            end
+        end
+    end
+    -- docks already true; transit-only ids are "transit" unless also docks
+    local out = {}
+    for i = 1, #(pack.nodes or {}) do
+        local n = pack.nodes[i]
+        if ids[n.id] and HasCoords(n) then
+            out[#out + 1] = n
+        end
+    end
+    return out
+end
+
+local function MakeProvisionalBoatEdge(fromNode, toNode, mapFrom, mapTo, profile)
+    local fromPlace = PlaceFromNode(fromNode, mapFrom)
+    local toPlace = PlaceFromNode(toNode, mapTo)
+    local fromLabel = fromNode.nameCN or fromNode.name or "港口"
+    local toLabel = toNode.nameCN or toNode.name or "对岸港口"
+    local warnings = {}
+    AppendWarn(warnings, "untimed", "该航线没有收录旅行时间，不虚构秒数。")
+    AppendWarn(warnings, "low_confidence", "交通数据不完整，这是到已核实港口后的坐船建议，请以游戏内为准。")
+    local weight = TransportRankWeight(fromNode, toNode)
+    if profile and profile.transferPenalty then
+        weight = weight + profile.transferPenalty
+    end
+    if profile and profile.boatPenalty then
+        weight = weight + profile.boatPenalty
+    end
+    return {
+        mode = "boat",
+        from = fromPlace,
+        to = toPlace,
+        instruction = "在" .. fromLabel .. "乘船前往" .. toLabel,
+        estSeconds = nil,
+        goldCost = "unknown",
+        confidence = "provisional",
+        requiresDiscovered = false,
+        oneWay = false,
+        warnings = warnings,
+        _weight = weight,
+        _fromNodeId = fromNode.id,
+        _toNodeId = toNode.id,
+        _provisionalSea = true,
+    }
+end
+
+-- If virtuals sit on confirmed different continents and official transit plus
+-- land-to-dock still cannot join them, add provisional boat legs between
+-- existing sea endpoints that already have coordinates. Never invent docks.
+local function AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
+    local seas = SeaEndpointIds(pack)
+    local i, j
+    for i = 1, #virtPlaces do
+        for j = i + 1, #virtPlaces do
+            local a, b = virtPlaces[i], virtPlaces[j]
+            local ca, cb = ContinentOfMap(a.place.mapId), ContinentOfMap(b.place.mapId)
+            if ca and cb and ca ~= cb and not PathExists(graph, a.id, b.id) then
+                local sa, sb, k = {}, {}, nil
+                for k = 1, #seas do
+                    local n = seas[k]
+                    if NodeUsable(n, request, playerFaction, exceptionIds) then
+                        if n.continent == ca then
+                            sa[#sa + 1] = n
+                        elseif n.continent == cb then
+                            sb[#sb + 1] = n
+                        end
+                    end
+                end
+                local p, q
+                for p = 1, #sa do
+                    for q = 1, #sb do
+                        local na, nb = sa[p], sb[q]
+                        local e1 = MakeProvisionalBoatEdge(na, nb, ResolveNodeMapId(na), ResolveNodeMapId(nb), profile)
+                        local e2 = MakeProvisionalBoatEdge(nb, na, ResolveNodeMapId(nb), ResolveNodeMapId(na), profile)
+                        ApplyHostileWeight(e1, nb, playerFaction, profile, request)
+                        ApplyHostileWeight(e2, na, playerFaction, profile, request)
+                        AddEdge(graph, na.id, nb.id, e1)
+                        AddEdge(graph, nb.id, na.id, e2)
+                    end
+                end
+            end
+        end
+    end
+end
+
+local function DescribeUnreachable(origin, stops)
+    local oC = origin and ContinentOfMap(origin.mapId) or nil
+    local i
+    local hasUnknown = (oC == nil)
+    local otherCont = false
+    for i = 1, #(stops or {}) do
+        local c = ContinentOfMap(stops[i].mapId)
+        if not c then
+            hasUnknown = true
+        end
+        if oC and c and oC ~= c then
+            otherCont = true
+        end
+    end
+    if otherCont then
+        return "没有已核实坐标的港口、可用航线或传送可以到达对岸停靠点，无法规划过海（不会编造码头位置）。"
+    end
+    if hasUnknown then
+        return "部分地图未能确认所属大陆，以当前已核实的坐标和交通数据无法给出完整建议（不会编造坐标或码头）。"
+    end
+    return "以当前已核实的坐标和交通数据，无法给出连接这些停靠点的建议（不会编造坐标或码头）。"
+end
+
 local function CollectMissing(request)
     local missing = {}
     if not request.origin or request.origin.mapId == nil or request.origin.x == nil or request.origin.y == nil then
@@ -1605,6 +1970,29 @@ function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCo
         costCount = costCount + 1
     end
     local allowCost = costCount > 0 and costCount < #order
+    -- Same-map majority: endpoints of a tight same-map tour often pass
+    -- 20% of a tiny remainder without being distinctive. The 20% ratio is
+    -- unchanged; this only suppresses when more than half the stops would
+    -- be flagged and all stops share the origin's map. Reversal reasons
+    -- still apply.
+    if allowCost and costCount * 2 > #order then
+        local originMap = origin and origin.mapId or nil
+        local allSame, k = true, nil
+        for k = 1, #order do
+            local st = stopById[order[k]]
+            local sm = st and (st.mapId or st.uiMapID)
+            if sm == nil or (originMap ~= nil and sm ~= originMap) then
+                allSame = false
+                break
+            end
+            if originMap == nil then
+                originMap = sm
+            end
+        end
+        if allSame and originMap ~= nil then
+            allowCost = false
+        end
+    end
 
     for i = 1, #order do
         local id = order[i]
@@ -1750,6 +2138,7 @@ local function PlanOnce(request, profile)
     ConnectVirtual(graph, originKey, originPlace, originResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
 
     local virtOf = {}
+    local virtPlaces = { { id = originKey, place = originPlace } }
     for si = 1, n do
         local s = stops[si]
         local vid = s.id
@@ -1757,6 +2146,7 @@ local function PlanOnce(request, profile)
         local place = PlaceFromStop(s)
         local resolved = Planner.ResolveMap(s.mapId)
         ConnectVirtual(graph, vid, place, resolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
+        virtPlaces[#virtPlaces + 1] = { id = vid, place = place }
     end
 
     FillStaticEdges(graph, request, profile, pack, byId, exceptionIds, discovery, mapOfNode)
@@ -1765,6 +2155,66 @@ local function PlanOnce(request, profile)
     for si = 1, n do
         stopIds[si] = stops[si].id
     end
+
+    -- Reachability on the official transport graph (hard-avoid still applied),
+    -- used to tell a missing-data land fallback from one forced by hostility.
+    local preLandReach = {}
+    local pi, pj
+    for pi = 1, #virtPlaces do
+        preLandReach[virtPlaces[pi].id] = {}
+        for pj = 1, #virtPlaces do
+            if pi ~= pj then
+                preLandReach[virtPlaces[pi].id][virtPlaces[pj].id] = PathExists(graph, virtPlaces[pi].id, virtPlaces[pj].id)
+            end
+        end
+    end
+    local relaxedReach = nil
+    local function hostilePair(idA, idB)
+        if preLandReach[idA] and preLandReach[idA][idB] then
+            return false
+        end
+        if not relaxedReach then
+            relaxedReach = {}
+            local needRelax = false
+            local a, b
+            for a = 1, #virtPlaces do
+                for b = 1, #virtPlaces do
+                    if a ~= b and not (preLandReach[virtPlaces[a].id] and preLandReach[virtPlaces[a].id][virtPlaces[b].id]) then
+                        needRelax = true
+                    end
+                end
+            end
+            if needRelax then
+                local relaxEx = {}
+                local k
+                for k = 1, #pack.nodes do
+                    if pack.nodes[k].id then
+                        relaxEx[pack.nodes[k].id] = true
+                    end
+                end
+                local rg = NewGraph()
+                ConnectVirtual(rg, originKey, originPlace, originResolved, level, pack, byId, byZone, relaxEx, playerFaction, profile, request, discovery)
+                for k = 1, n do
+                    local s = stops[k]
+                    ConnectVirtual(rg, s.id, PlaceFromStop(s), Planner.ResolveMap(s.mapId), level, pack, byId, byZone, relaxEx, playerFaction, profile, request, discovery)
+                end
+                FillStaticEdges(rg, request, profile, pack, byId, relaxEx, discovery, {})
+                for k = 1, #virtPlaces do
+                    relaxedReach[virtPlaces[k].id] = {}
+                    local m
+                    for m = 1, #virtPlaces do
+                        if k ~= m then
+                            relaxedReach[virtPlaces[k].id][virtPlaces[m].id] = PathExists(rg, virtPlaces[k].id, virtPlaces[m].id)
+                        end
+                    end
+                end
+            end
+        end
+        return relaxedReach[idA] and relaxedReach[idA][idB] and true or false
+    end
+
+    AddLandFallbacks(graph, virtPlaces, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
+    AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
 
     local hearth = EvaluateHearth(request, byId, byZone)
     local function originLinked()
@@ -1783,16 +2233,17 @@ local function PlanOnce(request, profile)
         local unknownCd = (hearth.cooldown == "unknown")
         local edge = MakeHearthEdge(originPlace, hearth.place, hearth, unknownCd)
         AddEdge(graph, originKey, "hearthbind", edge)
+        local hearthVirt = { { id = "hearthbind", place = hearth.place } }
+        virtPlaces[#virtPlaces + 1] = hearthVirt[1]
+        AddLandFallbacks(graph, hearthVirt, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, nil)
+        AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
         if originLinked() then
             with = SolveTour(graph, originKey, stopIds, n)
         end
     end
 
     if not without and not with then
-        local why = "在可用交通图上找不到连接这些停靠点的路径（可能被敌对区域硬限制，或缺少跨区交通数据）。"
-        if not originLinked() then
-            why = "起点所在地图无法匹配到 v0.1 交通图中的区域（可能尚未回填 uiMapId）。"
-        end
+        local why = DescribeUnreachable(request.origin, stops)
         local extraFail = {}
         AttachHearthWarnings(extraFail, hearth)
         local r = emptyResult("infeasible", "no_path", why, n, { hearth = HearthSummary(hearth), warnings = extraFail })
@@ -1828,6 +2279,7 @@ local function PlanOnce(request, profile)
     end
 
     local segments = Stitch(order, matrix, originKey)
+    AnnotateLearnFlightWarnings(extra, segments, originPlace, stops, byZone, byId, discovery)
     local total, warnings = TotalOf(segments, extra)
     if not orderExact then
         AppendWarn(warnings, "low_confidence", "停靠点为 9–12 个，访问顺序为近似解，不是精确最优。")
