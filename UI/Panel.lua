@@ -621,11 +621,12 @@ local function StyleAltButton(button, alt, selected)
         titleText = titleText .. "  ·  " .. L.UI_SELECTED
     end
     button.title:SetText(titleText)
-    local bits = { UI.Draw.FormatAltDuration(alt.totalEstSeconds) }
-    if alt.traits and #alt.traits > 0 then
-        bits[#bits + 1] = table.concat(alt.traits, "；")
+    local visible = UI.Draw.VisibleTraits(alt.traits)
+    if #visible > 0 then
+        button.meta:SetText(table.concat(visible, "；"))
+    else
+        button.meta:SetText("")
     end
-    button.meta:SetText(table.concat(bits, "\n"))
 end
 
 local function RefreshAlternatives(state)
@@ -681,7 +682,6 @@ local function StatusMessage(state)
         if state.selectedTitle then
             bits[#bits + 1] = state.selectedTitle
         end
-        bits[#bits + 1] = UI.Draw.FormatDuration(route and route.totalEstSeconds)
         return table.concat(bits, "  ·  ")
     end
     if state.stopLimit.count == 0 then

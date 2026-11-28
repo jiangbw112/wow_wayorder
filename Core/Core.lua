@@ -116,25 +116,15 @@ local function ReportAdd(ok, reason, stop)
     end
 end
 
-local function FormatEst(seconds)
-    if seconds == nil then
-        return L.EST_UNTIMED
-    end
-    local n = tonumber(seconds)
-    if not n then
-        return L.EST_UNTIMED
-    end
-    if n < 60 then
-        return string.format("预计约 %d 秒（仅陆地行走/骑乘）", n)
-    end
-    return string.format("预计约 %d 分钟（仅陆地行走/骑乘）", math.floor(n / 60 + 0.5))
-end
-
 local function FormatTraits(traits)
-    if type(traits) ~= "table" or #traits == 0 then
+    local visible = traits
+    if addon.UI and addon.UI.Draw and addon.UI.Draw.VisibleTraits then
+        visible = addon.UI.Draw.VisibleTraits(traits)
+    end
+    if type(visible) ~= "table" or #visible == 0 then
         return "无特别标注"
     end
-    return table.concat(traits, "；")
+    return table.concat(visible, "；")
 end
 
 local function PrintRouteResult(result, heading)
@@ -148,7 +138,6 @@ local function PrintRouteResult(result, heading)
         if result.visitOrder and #result.visitOrder > 0 then
             Util.Print("访问顺序：" .. table.concat(result.visitOrder, " -> "))
         end
-        Util.Print("预计时间：" .. FormatEst(result.totalEstSeconds))
         if result.orderExact == false then
             Util.Print("访问顺序为近似（9–12 停靠）。")
         end
@@ -222,7 +211,6 @@ local function PrintBundle(result, bundle)
         local mark = (a.id == addon.RouteData.GetSelectedId()) and " [当前]" or ""
         Util.Print(string.format("  %d.%s %s", i, mark, a.title or ("方案 " .. i)))
         Util.Print("     特点：" .. FormatTraits(a.traits))
-        Util.Print("     " .. FormatEst(a.totalEstSeconds))
     end
     PrintRouteResult(result, "当前选用路线：")
 end
