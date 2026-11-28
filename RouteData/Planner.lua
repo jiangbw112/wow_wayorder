@@ -16,6 +16,9 @@ local UNTIMED_BOARD = 45
 local UNTIMED_RANK_SPEED = 22
 local DEFAULT_SOFT_PVP = 180
 local ARRIVE_EPS = 0.04
+-- Same-map "already in this town" radius (0-1 map units). Wider than ARRIVE_EPS
+-- so a player already in Booty Bay is treated as local, but Grom'gol is not.
+local LOCAL_TOWN_EPS = 0.15
 -- Classic hearthstone cast time is public knowledge (~10 seconds). Used only
 -- as an internal ranking cost. Loading-screen time is not invented and is
 -- never copied into estSeconds / totalEstSeconds.
@@ -947,6 +950,93 @@ local function Reconstruct(prev, prevEdge, src, dest)
     return path
 end
 
+local function PlacesWithin(a, b, eps)
+    if not a or not b or a.mapId == nil or a.mapId ~= b.mapId then
+        return false
+    end
+    if not HasCoords(a) or not HasCoords(b) then
+        return false
+    end
+    local dx, dy = a.x - b.x, a.y - b.y
+    return (dx * dx + dy * dy) <= (eps * eps)
+end
+
+local function LabelMatchesZone(label, resolved)
+    if type(label) ~= "string" or label == "" or not resolved then
+        return false
+    end
+    local l = lower(label)
+    local names = { resolved.zone, resolved.zoneCN, resolved.name }
+    local i
+    for i = 1, #names do
+        if names[i] and names[i] ~= "" then
+            local zn = lower(names[i])
+            if l == zn or string.find(l, zn, 1, true) or string.find(zn, l, 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- True when the walk starts already inside the destination city (same city
+-- map) or inside the destination settlement on a larger zone map.
+local function AlreadyInDestinationLocale(fromPlace, toPlace)
+    if not fromPlace or not toPlace then
+        return false
+    end
+    if fromPlace.mapId == nil or toPlace.mapId == nil or fromPlace.mapId ~= toPlace.mapId then
+        return false
+    end
+    if LabelMatchesZone(toPlace.label, Planner.ResolveMap(toPlace.mapId)) then
+        return true
+    end
+    return PlacesWithin(fromPlace, toPlace, LOCAL_TOWN_EPS)
+end
+
+-- Destination noun only; never includes minutes, seconds, or 约需.
+local function LocalTransitNoun(nextMode)
+    if nextMode == "tram" then
+        return "矿道地铁"
+    end
+    if nextMode == "boat" then
+        return "码头"
+    end
+    if nextMode == "zeppelin" then
+        return "飞艇塔"
+    end
+    if nextMode == "flight" then
+        return "飞点"
+    end
+    if nextMode == "portal" then
+        return "传送门"
+    end
+    return nil
+end
+
+-- Rewrite "步行/骑乘前往某城" when the player is already in that city/zone
+-- and this ground leg only leads to tram / boat / zeppelin / flight / portal.
+-- Does not change path, mode, costs, or estSeconds. No estimated duration
+-- is written into instruction.
+function Planner.ClarifyLocalTransitInstructions(legs)
+    local i
+    for i = 1, #(legs or {}) - 1 do
+        local leg = legs[i]
+        local nxt = legs[i + 1]
+        if leg and nxt and (leg.mode == "walk" or leg.mode == "ride") then
+            local noun = LocalTransitNoun(nxt.mode)
+            if noun and AlreadyInDestinationLocale(leg.from, leg.to) then
+                if leg.mode == "ride" then
+                    leg.instruction = "骑乘前往" .. noun
+                else
+                    leg.instruction = "步行前往" .. noun
+                end
+            end
+        end
+    end
+    return legs
+end
+
 local function FinalizeLegChain(path)
     -- Mark stayAboard when two consecutive cycle-boat legs are used (skip an intermediate dock).
     local legs = {}
@@ -968,6 +1058,7 @@ local function FinalizeLegChain(path)
         end
         legs[i] = CopyLeg(path[i], stay)
     end
+    Planner.ClarifyLocalTransitInstructions(legs)
     return legs
 end
 
