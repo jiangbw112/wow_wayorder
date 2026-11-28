@@ -115,6 +115,8 @@ addon.Planner.SetTestZoneMaps({
     ["荆棘谷"] = 1434,
     ["Redridge Mountains"] = 1433,
     ["赤脊山"] = 1433,
+    ["Ashenvale"] = 1440,
+    ["灰谷"] = 1440,
 })
 
 -- 1. empty
@@ -1142,6 +1144,80 @@ print("  horde elwynn-darkshire via avoided SW: status=" .. tostring(r.status) .
 check("hostile-only is not infeasible", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
 check("hostile-only uses land not enemy flight", hasGround(modes) and not hasMode(modes, "flight"), table.concat(modes, ","))
 check("hostile-only has danger warning", warningHas(r, nil, "danger_zone") or warningHas(r, "硬限制") or warningHas(r, "敌对"), warningText(r))
+
+-- Transit priority: discovered flights must beat a direct cross-zone ride.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444, isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  sw-darkshire discovered priority: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("discovered SW-Darkshire includes flight", r.ok and hasMode(modes, "flight"), tostring(r.status) .. " " .. table.concat(modes, ","))
+check("discovered SW-Darkshire is not ride-only", not (hasGround(modes) and #modes == 1 and hasMode(modes, "ride")), table.concat(modes, ","))
+
+-- Same-map short hop to a nearby flight point, then fly (level 40+ ride).
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.52, y = 0.55 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444, isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  same-map hop then fly: modes=" .. table.concat(modes, ","))
+check("same-map short hop then fly", r.ok and hasGround(modes) and hasMode(modes, "flight"), table.concat(modes, ","))
+
+-- Continent from pack zone names (灰谷), not C_Map parents. Overwrite the
+-- test map entry without a continent field to simulate a bare zone name.
+addon.Planner.SetMapInfo(1440, { mapId = 1440, zone = "Ashenvale", zoneCN = "灰谷", name = "Ashenvale" })
+check("pack continent for 灰谷 is kalimdor", addon.Planner.ContinentOfMap(1440) == "kalimdor", tostring(addon.Planner.ContinentOfMap(1440)))
+check("pack continent for 暴风城 is eastern_kingdoms", addon.Planner.ContinentOfMap(1453) == "eastern_kingdoms", tostring(addon.Planner.ContinentOfMap(1453)))
+
+-- Eastern Kingdoms to Ashenvale must cross the sea, never a single ride.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:astranaar", source = "user", label = "阿斯特兰纳", mapId = 1440, x = 0.344, y = 0.480 } },
+})
+modes, allText = collectModes(r)
+print("  sw-ashenvale: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " msg=" .. tostring(r.message))
+check("EK to Ashenvale is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("EK to Ashenvale uses a sea crossing", hasMode(modes, "boat") or hasMode(modes, "zeppelin"), table.concat(modes, ","))
+check("EK to Ashenvale is not a single ride", not (#modes == 1 and hasMode(modes, "ride")), table.concat(modes, ","))
+local inlandAsh
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.64 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "user:astranaar", source = "user", label = "阿斯特兰纳", mapId = 1440, x = 0.344, y = 0.480 } },
+})
+modes, allText = collectModes(r)
+print("  elwynn-ashenvale: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("inland EK to Ashenvale uses boat", r.ok and hasMode(modes, "boat"), tostring(r.status) .. " " .. table.concat(modes, ","))
+check("inland EK to Ashenvale is not a single ride", not (#modes == 1 and (hasMode(modes, "ride") or hasMode(modes, "walk"))), table.concat(modes, ","))
+check("inland EK to Ashenvale reaches a port first", (function()
+    local firstBoat, firstGround
+    local i
+    for i = 1, #(r.legs or {}) do
+        if not firstGround and (r.legs[i].mode == "walk" or r.legs[i].mode == "ride") then
+            firstGround = i
+        end
+        if not firstBoat and r.legs[i].mode == "boat" then
+            firstBoat = i
+        end
+    end
+    return firstGround and firstBoat and firstGround < firstBoat
+end)())
 
 print("----")
 if failed > 0 then
