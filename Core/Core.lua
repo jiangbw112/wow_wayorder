@@ -324,12 +324,32 @@ local function DumpIds()
         tostring(Util.PlayerClassToken()),
         tostring(WayorderDB and WayorderDB.avoidHostilePlayers),
         tostring((WayorderDB and WayorderDB.ruleSet) or "normal")))
+    local persisted = addon.Taxi and addon.Taxi.PersistedDiscoveredNodes and addon.Taxi.PersistedDiscoveredNodes() or {}
+    Util.Print(string.format("本地已记录已开通飞点 %d 个（仅在飞行管理员处打开飞点图时写入/刷新）", #persisted))
+    local i
+    for i = 1, #persisted do
+        local n = persisted[i]
+        Util.Print(string.format("  已开通 name=%s nameCN=%s nodeID=%s map=%s",
+            tostring(n.name),
+            tostring(n.nameCN),
+            tostring(n.nodeID),
+            tostring(n.uiMapID)))
+        if i >= 40 then
+            Util.Print("  （已截断到 40 条）")
+            break
+        end
+    end
+    if #persisted == 0 then
+        Util.Print("尚无本地记录。请找飞行管理员打开一次飞点图，再跑 /wayorder dumpids 确认。")
+    end
     Util.Print("还请在新区域（河湾林地、远霍尔德、火药熔港等）各跑一次 dumpids，记下 uiMapID。")
 end
 
 local function PrintStatus()
     Util.Print(string.format("Wayorder %s  开关：%s  合约：%s", addon.Version, enabled and "开" or "关", addon.CONTRACT_VERSION))
     Util.Print(string.format("停靠点 %d / %d（硬顶 %d）  规划器：%s", addon.Destinations.Count(), addon.SOFT_STOP_LIMIT, addon.HARD_STOP_LIMIT, addon.RouteData.HasPlanner() and "已注册" or "未接入"))
+    local taxiCount = addon.Taxi and addon.Taxi.CountPersisted and addon.Taxi.CountPersisted() or 0
+    Util.Print(string.format("已记录已开通飞点 %d 个（须在飞行管理员处打开飞点图后才会写入；未知视为未开通。详情 /wayorder dumpids）", taxiCount))
     local build, _, _, interface = GetBuildInfo()
     Util.Print(string.format("客户端 %s  接口 %s  项目ID %s", tostring(build), tostring(interface), tostring(WOW_PROJECT_ID)))
     if C_GameRules and C_GameRules.IsGameRuleActive and Enum and Enum.GameRule then
