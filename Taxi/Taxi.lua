@@ -91,6 +91,37 @@ function Taxi.IsAtFlightMaster()
     return atFlightMaster
 end
 
+-- Official discovery flag only. nil means unknown, and unknown must be
+-- treated as unopened -- never coerce nil to false.
+-- Forever has not live-verified TaxiNodeInfo: GetTaxiNodesForMap may omit
+-- isUndiscovered, and GetAllTaxiNodes usually exposes `state` instead.
+-- Only Enum.FlightPathState Current/Reachable (or the string forms) are
+-- accepted as confirmed discovered; bare numeric values are not assumed.
+function Taxi.ExplicitUndiscovered(n)
+    if type(n) ~= "table" then
+        return nil
+    end
+    if n.isUndiscovered == true then
+        return true
+    end
+    if n.isUndiscovered == false then
+        return false
+    end
+    local state = n.state
+    if Enum and Enum.FlightPathState then
+        if state == Enum.FlightPathState.Current or state == Enum.FlightPathState.Reachable then
+            return false
+        end
+    end
+    if type(state) == "string" then
+        local s = string.lower(state)
+        if s == "current" or s == "reachable" then
+            return false
+        end
+    end
+    return nil
+end
+
 function Taxi.GetNodesForMap(uiMapID)
     local nodes = {}
     if not C_TaxiMap or not C_TaxiMap.GetTaxiNodesForMap or not Readable(uiMapID) then
@@ -112,7 +143,7 @@ function Taxi.GetNodesForMap(uiMapID)
             y = y,
             faction = n.faction,
             factionName = FactionLabel(n.faction),
-            isUndiscovered = not not n.isUndiscovered,
+            isUndiscovered = Taxi.ExplicitUndiscovered(n),
             atlasName = n.atlasName,
         })
     end
@@ -140,6 +171,9 @@ function Taxi.GetNodesAtFlightMaster(uiMapID)
             y = y,
             state = n.state,
             slotIndex = n.slotIndex,
+            faction = n.faction,
+            factionName = FactionLabel(n.faction),
+            isUndiscovered = Taxi.ExplicitUndiscovered(n),
         })
     end
     return nodes
@@ -352,17 +386,13 @@ function Taxi.Snapshot(uiMapID, extraMapIDs)
     end
     -- At a flight master, GetAllTaxiNodes may include nodes from other maps
     -- of the same taxi system. Merge names, but only treat a node as
-    -- discovered when isUndiscovered is explicitly false or (when that
-    -- field is absent) when the node was already persisted as discovered.
+    -- discovered when isUndiscovered is explicitly false (or Current /
+    -- Reachable state). If the flag is absent, leave it nil: unknown is
+    -- unopened, and must not wipe a persisted confirmed discovery.
     if atFlightMaster then
         local reachable = Taxi.GetNodesAtFlightMaster(mapID)
         for i = 1, #reachable do
-            local n = reachable[i]
-            if n.isUndiscovered == nil then
-                -- Do not invent discovery from an unspecified state.
-                n.isUndiscovered = true
-            end
-            live[#live + 1] = n
+            live[#live + 1] = reachable[i]
         end
     end
     local persisted = Taxi.PersistedDiscoveredNodes()

@@ -156,6 +156,20 @@ local function PrintRouteResult(result, heading)
                 Util.Print(string.format("  段%d [%s] %s%s%s", j, leg.mode or leg.kind or "?", leg.instruction or leg.detail or "", tag, stay))
             end
         end
+        local warns = result.warnings or {}
+        local w
+        for w = 1, #warns do
+            local entry = warns[w]
+            local text
+            if type(entry) == "table" then
+                text = entry.text or entry.message
+            else
+                text = entry
+            end
+            if text and tostring(text) ~= "" then
+                Util.Print("  提示：" .. tostring(text))
+            end
+        end
         return
     end
     Util.Print("路线未完成，原因：", result.reason or "?")

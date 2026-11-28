@@ -15,6 +15,8 @@ Draw.MODE_STYLE = {
     zeppelin = { r = 0.30, g = 0.82, b = 0.52, dashOn = 5, dashOff = 5 },
     tram = { r = 0.72, g = 0.55, b = 0.95, dashOn = 2, dashOff = 6 },
     portal = { r = 0.72, g = 0.55, b = 0.95, dashOn = 2, dashOff = 6 },
+    -- Distinct from portal and walk; hearth is never styled as a portal.
+    hearth = { r = 0.95, g = 0.42, b = 0.38, dashOn = 3, dashOff = 4 },
 }
 
 Draw.PROFILE_STYLE = {
@@ -34,6 +36,7 @@ local MODE_FALLBACK = {
     zeppelin = "UI_INSTRUCTION_ZEPPELIN",
     tram = "UI_INSTRUCTION_TRAM",
     portal = "UI_INSTRUCTION_PORTAL",
+    hearth = "UI_INSTRUCTION_HEARTH",
 }
 
 function Draw.ModeStyle(mode)

@@ -153,6 +153,77 @@ for i = 1, #only do
 end
 check("extra map ids collected", seen1453 and seen1431)
 
+-- Unknown discovery must not be treated as opened.
+taxiByMap[1453] = {
+    { nodeID = 99, name = "Mystery Node", position = { x = 0.5, y = 0.5 }, faction = 2 },
+}
+taxiByMap[1431] = {}
+-- Keep previously persisted Darkshire; Stormwind was cleared earlier.
+local snapUnknown = addon.Taxi.Snapshot(1453)
+local mystery
+for i = 1, #snapUnknown.nodes do
+    if snapUnknown.nodes[i].nodeID == 99 then
+        mystery = snapUnknown.nodes[i]
+    end
+end
+check("unknown isUndiscovered stays nil", mystery and mystery.isUndiscovered == nil, mystery and tostring(mystery.isUndiscovered))
+check("unknown node is not persisted as discovered", WayorderDB.discoveredTaxi[99] == nil)
+local discoveredUnknown = addon.Taxi.DiscoveredNodeIDs(snapUnknown.nodes)
+local has99 = false
+for i = 1, #discoveredUnknown do
+    if discoveredUnknown[i] == 99 then has99 = true end
+end
+check("unknown node excluded from discoveredTaxiNodes", not has99)
+
+-- Opening the taxi map must not wipe confirmed discoveries when GetAllTaxiNodes
+-- has only `state` / no isUndiscovered (unknown must not be coerced to true).
+_G.Enum = { FlightPathState = { Current = 0, Reachable = 1, Unreachable = 2 } }
+taxiByMap[1453] = {}
+taxiByMap[1431] = {}
+-- Restore Darkshire as persisted confirmed (Stormwind was cleared by live undiscovered).
+WayorderDB.discoveredTaxi[15] = { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444 }
+_G.C_TaxiMap.GetAllTaxiNodes = function(id)
+    return {
+        { nodeID = 15, name = "Darkshire", position = { x = 0.774, y = 0.444 }, state = Enum.FlightPathState.Unreachable },
+        { nodeID = 2, name = "Stormwind", position = { x = 0.716, y = 0.722 }, state = Enum.FlightPathState.Reachable },
+        { nodeID = 40, name = "Bare State", position = { x = 0.1, y = 0.1 } },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+local snapOpen = addon.Taxi.Snapshot(1453)
+local byId = {}
+for i = 1, #snapOpen.nodes do
+    if snapOpen.nodes[i].nodeID then
+        byId[snapOpen.nodes[i].nodeID] = snapOpen.nodes[i]
+    end
+end
+check("taximap reachable state is discovered", byId[2] and byId[2].isUndiscovered == false)
+check("taximap reachable persisted", WayorderDB.discoveredTaxi[2] ~= nil)
+check("taximap unreachable does not wipe persist", WayorderDB.discoveredTaxi[15] ~= nil)
+check("taximap unreachable stays discovered via persist", byId[15] and byId[15].isUndiscovered == false)
+check("taximap missing state stays unknown", byId[40] and byId[40].isUndiscovered == nil)
+check("taximap unknown is not persisted", WayorderDB.discoveredTaxi[40] == nil)
+addon.Taxi.OnTaximapClosed()
+
+-- Without Enum.FlightPathState, a bare numeric state is not assumed discovered.
+_G.Enum = nil
+_G.C_TaxiMap.GetAllTaxiNodes = function(id)
+    return {
+        { nodeID = 77, name = "Numeric Only", position = { x = 0.2, y = 0.2 }, state = 1 },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+local snapBare = addon.Taxi.Snapshot(1453)
+local bare
+for i = 1, #snapBare.nodes do
+    if snapBare.nodes[i].nodeID == 77 then
+        bare = snapBare.nodes[i]
+    end
+end
+check("bare numeric state is unknown without Enum", bare and bare.isUndiscovered == nil, bare and tostring(bare.isUndiscovered))
+check("bare numeric state not persisted", WayorderDB.discoveredTaxi[77] == nil)
+addon.Taxi.OnTaximapClosed()
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)

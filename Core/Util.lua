@@ -175,9 +175,13 @@ function Util.BindLocation()
     return nil
 end
 
--- Classic / Forever hearthstone item id is a public value. Remaining time is
--- only written into the request so the planner can disable a hearth leg;
--- this helper never uses the item.
+-- Classic hearthstone item id is a public value. Remaining time is only
+-- written into the request so the planner can disable a hearth leg; this
+-- helper never uses the item (no UseItem / UseAction / CastSpell).
+-- Forever cooldown APIs have not been live-verified. Prefer GetItemCooldown
+-- when present, then C_Container.GetItemCooldown, then C_Item.GetItemCooldown.
+-- If none is readable, return known=false so the planner may still suggest
+-- a hearth and remind the player to confirm.
 local HEARTHSTONE_ITEM_ID = 6948
 
 function Util.HearthCooldown()
@@ -188,6 +192,8 @@ function Util.HearthCooldown()
         start, duration = GetItemCooldown(HEARTHSTONE_ITEM_ID)
     elseif C_Container and C_Container.GetItemCooldown then
         start, duration = C_Container.GetItemCooldown(HEARTHSTONE_ITEM_ID)
+    elseif C_Item and C_Item.GetItemCooldown then
+        start, duration = C_Item.GetItemCooldown(HEARTHSTONE_ITEM_ID)
     else
         return false, nil, nil
     end
