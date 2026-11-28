@@ -116,8 +116,10 @@ local decorated = Draw.DecorateInstruction(state, "步行到目的地")
 check("instruction mentions detour", decorated == "步行到目的地  ·  绕路  ·  跨大陆折返；明显绕路", decorated)
 check("no decorate without current detour", Draw.DecorateInstruction({ minimap = { currentSegment = { isDetour = false, legs = {} } } }, "步行到目的地") == "步行到目的地")
 
-check("nil estSeconds is 时间未估", Draw.FormatLegDuration(nil) == "时间未估")
-check("leg minutes is not 全程", Draw.FormatLegDuration(180) == "约 3 分钟", Draw.FormatLegDuration(180))
+check("FormatLegDuration hides nil ETA", Draw.FormatLegDuration(nil) == "", Draw.FormatLegDuration(nil))
+check("FormatLegDuration hides minutes", Draw.FormatLegDuration(180) == "", Draw.FormatLegDuration(180))
+check("FormatDuration hides seconds", Draw.FormatDuration(45) == "", Draw.FormatDuration(45))
+check("FormatAltDuration hides untimed", Draw.FormatAltDuration(nil) == "", Draw.FormatAltDuration(nil))
 
 local walk = { mode = "walk", instruction = "步行前往哨塔", estSeconds = nil }
 local hearthLeg = { mode = "hearth", instruction = planned, estSeconds = nil }
@@ -142,7 +144,7 @@ check("past segment marked", flat[1].isPast == true and flat[2].isPast == false)
 local line1 = Draw.FormatLegLine(1, flat[1])
 check("hearth line uses planner instruction", line1:find(planned, 1, true) ~= nil, line1)
 check("hearth line mode 炉石", line1:find("炉石", 1, true) ~= nil, line1)
-check("hearth line no invented seconds", line1:find("时间未估", 1, true) ~= nil and not line1:find("10 秒", 1, true), line1)
+check("hearth line has no ETA placeholder", line1:find("时间未估", 1, true) == nil and not line1:find("10 秒", 1, true) and not line1:find("分钟", 1, true), line1)
 
 local line2 = Draw.FormatLegLine(2, flat[2])
 check("current badge", line2:find("当前", 1, true) ~= nil, line2)
@@ -150,7 +152,8 @@ check("walk instruction kept", line2:find("步行前往哨塔", 1, true) ~= nil,
 
 local line3 = Draw.FormatLegLine(3, flat[3])
 check("provisional flagged", line3:find("暂定", 1, true) ~= nil, line3)
-check("leg duration not 全程", line3:find("约 2 分钟", 1, true) ~= nil and not line3:find("全程", 1, true), line3)
+check("flight line has no ETA", line3:find("约 2 分钟", 1, true) == nil and line3:find("时间未估", 1, true) == nil and line3:find("全程", 1, true) == nil and line3:find("不足 1 分钟", 1, true) == nil, line3)
+check("flight instruction kept", line3:find("前往飞点：暴风城", 1, true) ~= nil, line3)
 
 local used = Draw.FormatHearthStatus(routeState.hearth)
 check("used hearth suggests bind", used:find("狮王旅店", 1, true) ~= nil, used)
@@ -172,6 +175,24 @@ check("unmatched does not invent coords", unmatched:find("不会编造坐标", 1
 
 local nobind = Draw.FormatHearthStatus({ considered = false, used = false, reason = "no_bind", bindResolved = false })
 check("no bind", nobind:find("没有绑定点信息", 1, true) ~= nil, nobind)
+
+local traits = {
+    "预计时间约 3 分 10 秒",
+    "预计时间约 40 秒",
+    "部分路段无计时（不虚构飞点或船运时间）",
+    "主要交通：步行或骑乘",
+    "换乘 2 次",
+    "明显绕路 1 处（仍会前往）",
+}
+local vis = Draw.VisibleTraits(traits)
+check("eta traits filtered", #vis == 3, table.concat(vis, "|"))
+check("keeps transit trait", vis[1] == "主要交通：步行或骑乘", vis[1])
+check("keeps transfer trait", vis[2] == "换乘 2 次", vis[2])
+check("keeps detour trait", vis[3] == "明显绕路 1 处（仍会前往）", vis[3])
+check("filters 预计时间约 分", Draw.IsEtaCopy("预计时间约 3 分 10 秒") == true)
+check("filters 无计时", Draw.IsEtaCopy("部分路段无计时（不虚构飞点或船运时间）") == true)
+check("does not filter 绕路", Draw.IsEtaCopy("明显绕路 1 处（仍会前往）") == false)
+check("walk line has no ETA words", not line2:find("时间未估", 1, true) and not line2:find("分钟", 1, true), line2)
 
 print("----")
 if failed > 0 then
