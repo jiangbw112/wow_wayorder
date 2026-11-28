@@ -1219,6 +1219,123 @@ check("inland EK to Ashenvale reaches a port first", (function()
     return firstGround and firstBoat and firstGround < firstBoat
 end)())
 
+-- ---------------------------------------------------------------------------
+-- Local transit copy: already in the city, say tram/dock/FP, not the city name.
+-- ---------------------------------------------------------------------------
+local function hasDurationWording(s)
+    if type(s) ~= "string" then return false end
+    return s:find("分钟", 1, true) or s:find("秒", 1, true) or s:find("约需", 1, true) or s:find("时长", 1, true)
+end
+
+local function groundInstructions(result)
+    local out, i = {}, nil
+    for i = 1, #(result.legs or {}) do
+        local leg = result.legs[i]
+        if leg.mode == "walk" or leg.mode == "ride" then
+            out[#out + 1] = leg.instruction or ""
+        end
+    end
+    return out
+end
+
+local function firstGroundBefore(result, mode)
+    local i
+    for i = 1, #(result.legs or {}) do
+        if result.legs[i].mode == mode then
+            local j
+            for j = i - 1, 1, -1 do
+                if result.legs[j].mode == "walk" or result.legs[j].mode == "ride" then
+                    return result.legs[j]
+                end
+            end
+            return nil
+        end
+    end
+    return nil
+end
+
+-- 1. Already in Ironforge, next is the Deeprun Tram: say 矿道地铁, not 前往铁炉堡.
+r = addon.Planner.Plan({
+    origin = { mapId = 1455, x = 0.40, y = 0.50 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:sw", source = "user", label = "贸易区", mapId = 1453, x = 0.58, y = 0.62 } },
+})
+modes, allText = collectModes(r)
+print("  already-in-IF: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("already in IF is ok and uses tram", r.ok and hasMode(modes, "tram"), tostring(r.status) .. " " .. table.concat(modes, ","))
+local ifGround = firstGroundBefore(r, "tram")
+print("  already-in-IF ground instruction=" .. tostring(ifGround and ifGround.instruction))
+check("already in IF ground mentions 矿道地铁", ifGround and ifGround.instruction and ifGround.instruction:find("矿道地铁", 1, true), ifGround and ifGround.instruction)
+check("already in IF ground is not 前往铁炉堡", ifGround and not (ifGround.instruction or ""):find("前往铁炉堡", 1, true), ifGround and ifGround.instruction)
+check("already in IF instruction has no duration", ifGround and not hasDurationWording(ifGround.instruction), ifGround and ifGround.instruction)
+check("already in IF adopted copy", ifGround and (ifGround.instruction == "骑乘前往矿道地铁" or ifGround.instruction == "步行前往矿道地铁"), ifGround and ifGround.instruction)
+
+-- 2. Already in Booty Bay, next is a boat: say 码头, not only 前往藏宝海湾.
+r = addon.Planner.Plan({
+    origin = { mapId = 1434, x = 0.28, y = 0.76 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:ratchet", source = "user", label = "棘齿城", mapId = 1413, x = 0.63, y = 0.37 } },
+})
+modes, allText = collectModes(r)
+print("  already-in-BB: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ","))
+check("already in Booty Bay is ok and uses boat", r.ok and hasMode(modes, "boat"), tostring(r.status) .. " " .. table.concat(modes, ","))
+local bbGround = firstGroundBefore(r, "boat")
+print("  already-in-BB ground instruction=" .. tostring(bbGround and bbGround.instruction))
+check("already in Booty Bay ground mentions 码头", bbGround and bbGround.instruction and bbGround.instruction:find("码头", 1, true), bbGround and bbGround.instruction)
+check("already in Booty Bay is not only 前往藏宝海湾", bbGround and not (bbGround.instruction or ""):find("前往藏宝海湾", 1, true), bbGround and bbGround.instruction)
+check("already in Booty Bay instruction has no duration", bbGround and not hasDurationWording(bbGround.instruction), bbGround and bbGround.instruction)
+check("already in Booty Bay adopted copy", bbGround and (bbGround.instruction == "骑乘前往码头" or bbGround.instruction == "步行前往码头"), bbGround and bbGround.instruction)
+
+-- Already in Stormwind, next is flight: say 飞点, not 前往暴风城.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.52, y = 0.55 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444, isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+local fpGround = firstGroundBefore(r, "flight")
+print("  already-in-SW hop to FP: modes=" .. table.concat(modes, ",") .. " inst=" .. tostring(fpGround and fpGround.instruction))
+check("already in SW then fly mentions 飞点", r.ok and hasMode(modes, "flight") and fpGround and (fpGround.instruction or ""):find("飞点", 1, true), fpGround and fpGround.instruction)
+check("already in SW then fly is not 前往暴风城", fpGround and not (fpGround.instruction or ""):find("前往暴风城", 1, true), fpGround and fpGround.instruction)
+check("already in SW then fly has no duration", fpGround and not hasDurationWording(fpGround.instruction))
+check("already in SW adopted copy", fpGround and (fpGround.instruction == "骑乘前往飞点" or fpGround.instruction == "步行前往飞点"), fpGround and fpGround.instruction)
+
+-- 3. Not yet in Ironforge: approaching the city must still say 前往铁炉堡.
+r = addon.Planner.Plan({
+    origin = { mapId = 1426, x = 0.47, y = 0.52 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "user:if", source = "user", label = "大锻炉", mapId = 1455, x = 0.48, y = 0.50 } },
+})
+modes, allText = collectModes(r)
+print("  approach-IF: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " text=" .. allText)
+check("approach IF is ok", r.ok == true, tostring(r.status) .. " " .. tostring(r.message))
+check("approach IF may say 前往铁炉堡", allText:find("前往铁炉堡", 1, true), allText)
+check("approach IF is not rewritten to only 矿道地铁", not (allText:find("前往矿道地铁", 1, true) and not allText:find("前往铁炉堡", 1, true)), allText)
+
+-- Synthetic: walk from Dun Morogh then tram must keep 前往铁炉堡.
+local approachLegs = {
+    {
+        mode = "ride",
+        from = { mapId = 1426, x = 0.47, y = 0.52, label = "当前位置" },
+        to = { mapId = 1455, x = 0.56, y = 0.48, label = "铁炉堡" },
+        instruction = "骑乘前往铁炉堡",
+    },
+    {
+        mode = "tram",
+        from = { mapId = 1455, x = 0.56, y = 0.48, label = "铁炉堡" },
+        to = { mapId = 1453, x = 0.72, y = 0.72, label = "暴风城" },
+        instruction = "在铁炉堡乘坐矿道地铁前往暴风城",
+    },
+}
+addon.Planner.ClarifyLocalTransitInstructions(approachLegs)
+check("synthetic approach IF keeps 骑乘前往铁炉堡", approachLegs[1].instruction == "骑乘前往铁炉堡", approachLegs[1].instruction)
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)

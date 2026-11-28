@@ -112,7 +112,15 @@ RouteResult
           mode               = "walk" | "ride" | "flight" | "boat" | "zeppelin" | "tram" | "portal" | "hearth",
           from               = { id, mapId, x, y, label },
           to                 = { id, mapId, x, y, label },
-          instruction        = string,  -- display only; player acts on it
+          instruction        = string,  -- display only; player acts on it.
+                                        -- If the player is already in the
+                                        -- destination city/zone and this
+                                        -- walk/ride only leads to tram/boat/
+                                        -- zeppelin/flight/portal, the text
+                                        -- names that transit (矿道地铁 / 码头 /
+                                        -- 飞点, etc.) instead of repeating the
+                                        -- city. Never includes estimated
+                                        -- minutes or seconds.
           estSeconds         = number or nil,
           goldCost           = "unknown" | number,  -- copper when sourced
           confidence         = "official" | "client" | "provisional",
