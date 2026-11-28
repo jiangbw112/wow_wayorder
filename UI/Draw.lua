@@ -85,41 +85,55 @@ function Draw.CurrentInstruction(state)
     return Draw.InstructionForLeg(legs[1])
 end
 
+-- Travel ETAs are not shown to players. These helpers stay so leftover
+-- callers cannot accidentally print "时间未估" or "约 N 分钟".
+-- estSeconds / totalEstSeconds remain in GetDisplayState for internal use.
 function Draw.FormatDuration(seconds)
-    if seconds == nil then
-        return L.UI_EST_NONE
-    end
-    local n = tonumber(seconds)
-    if not n then
-        return L.UI_EST_NONE
-    end
-    if n < 60 then
-        return L.UI_EST_UNDER_MIN
-    end
-    return string.format(L.UI_EST_MINUTES, math.floor(n / 60 + 0.5))
+    return ""
 end
 
 function Draw.FormatAltDuration(seconds)
-    if seconds == nil then
-        return L.UI_EST_UNTIMED
-    end
-    return Draw.FormatDuration(seconds)
+    return ""
 end
 
--- Per-leg duration: never invent seconds. "全程约" is only for the whole trip.
 function Draw.FormatLegDuration(seconds)
-    if seconds == nil then
-        return L.UI_EST_NONE
+    return ""
+end
+
+function Draw.IsEtaCopy(text)
+    if type(text) ~= "string" or text == "" then
+        return false
     end
-    local n = tonumber(seconds)
-    if not n then
-        return L.UI_EST_NONE
+    if text:find("预计时间", 1, true) or text:find("预计约", 1, true) then
+        return true
     end
-    if n < 60 then
-        return L.UI_EST_UNDER_MIN
+    if text:find("时间未估", 1, true) or text:find("全程约", 1, true) then
+        return true
     end
-    local key = L.UI_LEG_EST_MINUTES or "约 %d 分钟"
-    return string.format(key, math.floor(n / 60 + 0.5))
+    if text:find("无法计时", 1, true) or text:find("无计时", 1, true) then
+        return true
+    end
+    if text:find("不足 1 分钟", 1, true) then
+        return true
+    end
+    if text:find("^约 %d+ 分钟") or text:find("^约 %d+ 秒") then
+        return true
+    end
+    return false
+end
+
+function Draw.VisibleTraits(traits)
+    local out = {}
+    if type(traits) ~= "table" then
+        return out
+    end
+    local i
+    for i = 1, #traits do
+        if not Draw.IsEtaCopy(traits[i]) then
+            out[#out + 1] = traits[i]
+        end
+    end
+    return out
 end
 
 local MODE_LABEL_KEYS = {
@@ -210,7 +224,6 @@ function Draw.FormatLegLine(index, entry)
     if inst and inst ~= "" then
         bits[#bits + 1] = inst
     end
-    bits[#bits + 1] = Draw.FormatLegDuration(leg.estSeconds)
     local conf = leg.confidence or (entry and entry.segment and entry.segment.confidence)
     if conf == "provisional" then
         bits[#bits + 1] = L.UI_PROVISIONAL
