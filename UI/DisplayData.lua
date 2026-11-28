@@ -149,9 +149,15 @@ function UI.GetDisplayState()
         end
     end
 
+    -- Do not write `GetEnabled() or true`: a real false would be swallowed.
+    local layerOn = true
+    if addon.GetEnabled then
+        layerOn = not not addon.GetEnabled()
+    end
+
     return {
         contractVersion = "0.1",
-        enabled = addon.GetEnabled and addon.GetEnabled() or true,
+        enabled = layerOn,
         status = status,
         visitOrder = visitOrder,
         segments = segments,
