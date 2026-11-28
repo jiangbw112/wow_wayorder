@@ -159,7 +159,7 @@ local function DrawSegment(state)
     local i, k
     for i = 1, #legs do
         local leg = legs[i]
-        local style = Draw.ModeStyle(leg.mode)
+        local style = Draw.LegStyle(leg, state.minimap.currentSegment)
         local conf = leg.confidence or state.minimap.currentSegment.confidence
         local alpha = (conf == "provisional") and Draw.PROVISIONAL_ALPHA or Draw.SOLID_ALPHA
         local path = Draw.LegPath(leg)
@@ -176,7 +176,7 @@ local function DrawSegment(state)
         end
     end
     ReleaseUnused()
-    local text = Draw.CurrentInstruction(state)
+    local text = Draw.DecorateInstruction(state, Draw.CurrentInstruction(state))
     if instruction then
         if text and text ~= "" then
             if confHasProvisional(legs) then
