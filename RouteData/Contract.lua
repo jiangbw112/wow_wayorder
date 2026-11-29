@@ -356,8 +356,8 @@ Land fallback and sea crossings (Phase 1 incremental; does not change
   is no verified-coordinate port, usable recorded route, or portal
   that can reach another continent, and a land fallback is not
   applicable. The message must say what is missing (need a known port
-  or portal; docks will not be invented). Do not say only that "no
-  route exists" or that the transport graph has no path.
+  or portal; docks and sailings will not be invented). Do not say only
+  that "no route exists" or that the transport graph has no path.
 
 currentStopIndex and currentLegIndex are NOT part of this contract. The
 display layer should derive the current stop/leg from visitOrder and the

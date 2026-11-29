@@ -945,7 +945,7 @@ local function CopyPlace(p)
     return { id = p.id, mapId = p.mapId, x = p.x, y = p.y, label = p.label }
 end
 
-local function CopyLeg(leg, stayAboard)
+local function CopyLeg(leg, stayAboard, disembarkLabel)
     local w = CopyWarnings(leg.warnings)
     local out = {
         mode = leg.mode,
@@ -962,7 +962,13 @@ local function CopyLeg(leg, stayAboard)
     if stayAboard or leg.stayAboard then
         out.stayAboard = true
         if stayAboard then
-            out.instruction = "留在船上，下一站在" .. ((leg.to and (leg.to.label or "")) or "下一码头") .. "再下船"
+            -- Look-ahead supplies the true disembark label when the next
+            -- dock is only an intermediate stop on a one-way cycle.
+            local label = disembarkLabel
+            if not label or label == "" then
+                label = (leg.to and (leg.to.label or "")) or "下一码头"
+            end
+            out.instruction = "留在船上，下一站在" .. label .. "再下船"
             AppendWarn(out.warnings, "stay_aboard", "这是单向循环航线，请留在船上多坐一站。")
         end
     end
@@ -1119,26 +1125,43 @@ function Planner.ClarifyLocalTransitInstructions(legs)
     return legs
 end
 
+local function StayAboardDisembarkLabel(path, startIndex)
+    -- Graph is unchanged: the path still visits every intermediate dock.
+    -- The stay-aboard instruction should name the last consecutive
+    -- stayAboardHint boat destination, not the first intermediate dock.
+    local last = startIndex
+    local j
+    for j = startIndex + 1, #path do
+        if path[j] and path[j].stayAboardHint and path[j].mode == "boat" then
+            last = j
+        else
+            break
+        end
+    end
+    local dest = path[last] and path[last].to
+    if dest and dest.label and dest.label ~= "" then
+        return dest.label
+    end
+    return nil
+end
+
 local function FinalizeLegChain(path)
     -- Mark stayAboard when two consecutive cycle-boat legs are used (skip an intermediate dock).
     local legs = {}
     local i
     for i = 1, #path do
         local stay = false
+        local disembarkLabel = nil
         if i < #path then
             local a, b = path[i], path[i + 1]
             if a.stayAboardHint and b.stayAboardHint and a.mode == "boat" and b.mode == "boat" then
                 stay = true
+                disembarkLabel = StayAboardDisembarkLabel(path, i)
             end
         end
-        -- Also if previous already indicated we stayed to reach this intermediate? instruction handled in CopyLeg.
-        if i > 1 then
-            local prev = path[i - 1]
-            if prev.stayAboardHint and path[i].stayAboardHint and prev.mode == "boat" then
-                -- current leg is the continuation after staying aboard; keep stayAboard on previous only.
-            end
-        end
-        legs[i] = CopyLeg(path[i], stay)
+        -- The continuation after a stay-aboard leg keeps its normal boarding
+        -- instruction; stayAboard is set only on the legs that say to remain.
+        legs[i] = CopyLeg(path[i], stay, disembarkLabel)
     end
     Planner.ClarifyLocalTransitInstructions(legs)
     return legs
@@ -1299,11 +1322,43 @@ local function ExactOrder(ids, matrix, originKey)
     return best, bestC
 end
 
+-- uiMapIDs taken from the current request's taxi snapshot, keyed by
+-- lowercased node name / nameCN. Only IDs already present on the
+-- snapshot are stored; nothing is invented.
+local snapshotMapByName = {}
+
+local function LearnSnapshotNodeMaps(request)
+    snapshotMapByName = {}
+    local snap = request and (request._taxiSnapshot or request.taxi)
+    if not snap or type(snap.nodes) ~= "table" then
+        return
+    end
+    local i
+    for i = 1, #snap.nodes do
+        local n = snap.nodes[i]
+        local mid = n and (n.uiMapID or n.mapId)
+        if mid ~= nil then
+            if type(n.name) == "string" and n.name ~= "" then
+                snapshotMapByName[lower(n.name)] = mid
+            end
+            if type(n.nameCN) == "string" and n.nameCN ~= "" then
+                snapshotMapByName[lower(n.nameCN)] = mid
+            end
+        end
+    end
+end
+
 local function ResolveNodeMapId(node)
     if not node then
         return nil
     end
-    return Planner.ResolveZoneMapId(node.zone) or Planner.ResolveZoneMapId(node.zoneCN)
+    local byZone = Planner.ResolveZoneMapId(node.zone) or Planner.ResolveZoneMapId(node.zoneCN)
+    if byZone then
+        return byZone
+    end
+    -- Zone name is unbound: still fill mapId when the taxi snapshot
+    -- already carries a uiMapID for this node. Do not invent one.
+    return snapshotMapByName[lower(node.name)] or snapshotMapByName[lower(node.nameCN)]
 end
 
 -- Build graph edges after virtual points exist.
@@ -1691,6 +1746,19 @@ local ZONE_ADJACENCY = {
     { "un'goro crater", "silithus" },
     { "feralas", "silithus" },
     { "teldrassil", "darnassus" },
+    -- Riverglades land neighbors, from the official Found Photos recap
+    -- (https://news.blizzard.com/en-gb/article/24304071/world-of-warcraft-forever-found-photos-panel-recap):
+    -- "a land connected to surrounding regions like the Burning Steppes,
+    -- Redridge Mountains, the Swamp of Sorrows, and the Badlands".
+    -- Wowhead's zone overview (2026-11-19) also lists Badlands, Burning
+    -- Steppes, and Redridge, with on-foot access from northern Redridge
+    -- and southern Badlands. Tanaris is reached only by the recorded
+    -- Steamwheedle boat, not by land. No official uiMapID is stored here
+    -- (the test-only id 2001 is not a Forever fact).
+    { "riverglades", "badlands" },
+    { "riverglades", "burning steppes" },
+    { "riverglades", "redridge mountains" },
+    { "riverglades", "swamp of sorrows" },
 }
 
 local zoneAdjGraph = nil
@@ -1754,6 +1822,11 @@ local function ZoneHops(nameA, nameB)
         end
     end
     return nil
+end
+
+-- Test hook: adjacency hop count (nil if unlisted or not connected by land).
+function Planner.TestZoneHops(nameA, nameB)
+    return ZoneHops(nameA, nameB)
 end
 
 local function ZoneNameOfPlace(place)
@@ -1949,78 +2022,18 @@ local function AddDirectLandFallbacks(graph, newVirts, allVirts, level, hostileP
     end
 end
 
-local function SeaEndpointIds(pack)
-    local ids = {}
-    local i
-    for i = 1, #(pack.nodes or {}) do
-        local n = pack.nodes[i]
-        if n.kind == "dock" and HasCoords(n) then
-            ids[n.id] = true
-        end
-    end
-    for i = 1, #(pack.transitEdges or {}) do
-        local e = pack.transitEdges[i]
-        if e.mode == "boat" or e.mode == "zeppelin" or e.mode == "portal" then
-            local fromN = nil
-            local toN = nil
-            -- filled by caller via byId if needed; mark ids here
-            if e["from"] then
-                ids[e["from"]] = ids[e["from"]] or "transit"
-            end
-            if e["to"] then
-                ids[e["to"]] = ids[e["to"]] or "transit"
-            end
-        end
-    end
-    -- docks already true; transit-only ids are "transit" unless also docks
-    local out = {}
-    for i = 1, #(pack.nodes or {}) do
-        local n = pack.nodes[i]
-        if ids[n.id] and HasCoords(n) then
-            out[#out + 1] = n
-        end
-    end
-    return out
-end
-
-local function MakeProvisionalBoatEdge(fromNode, toNode, mapFrom, mapTo, profile)
-    local fromPlace = PlaceFromNode(fromNode, mapFrom)
-    local toPlace = PlaceFromNode(toNode, mapTo)
-    local fromLabel = fromNode.nameCN or fromNode.name or "港口"
-    local toLabel = toNode.nameCN or toNode.name or "对岸港口"
-    local warnings = {}
-    AppendWarn(warnings, "untimed", "该航线没有收录旅行时间，不虚构秒数。")
-    AppendWarn(warnings, "low_confidence", "交通数据不完整，这是到已核实港口后的坐船建议，请以游戏内为准。")
-    local weight = TransportRankWeight(fromNode, toNode)
-    if profile and profile.transferPenalty then
-        weight = weight + profile.transferPenalty
-    end
-    if profile and profile.boatPenalty then
-        weight = weight + profile.boatPenalty
-    end
-    return {
-        mode = "boat",
-        from = fromPlace,
-        to = toPlace,
-        instruction = "在" .. fromLabel .. "乘船前往" .. toLabel,
-        estSeconds = nil,
-        goldCost = "unknown",
-        confidence = "provisional",
-        requiresDiscovered = false,
-        oneWay = false,
-        warnings = warnings,
-        _weight = weight,
-        _fromNodeId = fromNode.id,
-        _toNodeId = toNode.id,
-        _provisionalSea = true,
-    }
-end
-
 -- Sea crossings may only use boat / zeppelin pairings already in the
 -- transport pack. Do not invent a complete bipartite graph among docks
 -- that merely have coordinates (that produced "Steamwheedle Port to
 -- Stormwind Harbor", which is not a recorded route). Official pack edges
--- are already added in FillStaticEdges. Never invent dock coordinates.
+-- are already added in FillStaticEdges. Never invent dock coordinates
+-- or sailings.
+--
+-- SeaEndpointIds and MakeProvisionalBoatEdge were the old bipartite
+-- injector and have been removed. This hook is left as a sealed no-op
+-- so AugmentUntilRoutable's "sea" stage cannot silently grow a forged
+-- sailing (for example 热砂港 → 暴风城港口) if it is reconnected.
+-- Do not fill this function back in.
 local function AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
     return
 end
@@ -2040,12 +2053,17 @@ local function DescribeUnreachable(origin, stops)
         end
     end
     if otherCont then
-        return "没有已核实坐标的港口、可用航线或传送可以到达对岸停靠点，无法规划过海（不会编造码头位置）。"
+        return "没有已核实坐标的港口、可用航线或传送可以到达对岸停靠点，无法规划过海（不会编造码头位置，也不会编造航线）。"
     end
     if hasUnknown then
-        return "部分地图未能确认所属大陆，以当前已核实的坐标和交通数据无法给出完整建议（不会编造坐标或码头）。"
+        return "部分地图未能确认所属大陆，以当前已核实的坐标和交通数据无法给出完整建议（不会编造坐标、码头或航线）。"
     end
-    return "以当前已核实的坐标和交通数据，无法给出连接这些停靠点的建议（不会编造坐标或码头）。"
+    return "以当前已核实的坐标和交通数据，无法给出连接这些停靠点的建议（不会编造坐标、码头或航线）。"
+end
+
+-- Test hook: player-visible unreachable copy. Does not change reason enums.
+function Planner.DescribeUnreachableForTest(origin, stops)
+    return DescribeUnreachable(origin, stops)
 end
 
 local function CollectMissing(request)
@@ -2397,8 +2415,9 @@ local function TryTour(graph, originKey, stopIds, n)
     return SolveTour(graph, originKey, stopIds, n)
 end
 
--- Official transport first; only add feeders, then direct land, then
--- provisional sea if the tour is still disconnected.
+-- Official transport first; only add feeders, then direct land if the
+-- tour is still disconnected. The "sea" stage calls a sealed no-op
+-- (AddProvisionalSeaLinks) and must not invent sailings.
 local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already)
     already = already or { feeders = false, direct = false, sea = false }
     -- New virtuals added after an earlier official/feeder graph exists
@@ -2708,6 +2727,7 @@ local function PlanOnce(request, profile)
     end
 
     ImportPersistedMapNames()
+    LearnSnapshotNodeMaps(request)
 
     local graph = NewGraph()
     local discovery = BuildDiscovery(request, byId)

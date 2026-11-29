@@ -68,7 +68,8 @@ local function hasForbidden(text)
 end
 
 -- Confirmed bindings for tests only (simulates a successful C_Map name match).
-addon.Planner.SetTestZoneMaps({
+-- 2001 for Riverglades is an invented test id, not a Forever fact.
+local TEST_ZONE_MAPS = {
     ["Stormwind City"] = 1453,
     ["暴风城"] = 1453,
     ["Darkshore"] = 1439,
@@ -137,7 +138,8 @@ addon.Planner.SetTestZoneMaps({
     ["辛特兰"] = 1425,
     ["Western Plaguelands"] = 1422,
     ["西瘟疫之地"] = 1422,
-})
+}
+addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
 
 -- 1. empty
 local r = addon.Planner.Plan({ player = { faction = "Alliance", uiMapID = 1453, x = 0.5, y = 0.5 }, stops = {} })
@@ -1488,6 +1490,193 @@ print("  named snapshot SW-Darkshire: modes=" .. table.concat(modes, ",") .. " "
 check("named snapshot SW-Darkshire uses flight", r.ok and hasMode(modes, "flight"), table.concat(modes, ","))
 check("named snapshot official legs have mapId", not officialLegsMissingMapId(r), allText)
 
+-- ---------------------------------------------------------------------------
+-- Round-2 review regressions
+-- ---------------------------------------------------------------------------
+local function stayAboardText(result)
+    local t, i = "", nil
+    for i = 1, #(result.legs or {}) do
+        local leg = result.legs[i]
+        if leg.stayAboard then
+            t = t .. " " .. (leg.instruction or "")
+        end
+    end
+    return t
+end
+
+local function cycleBoatVisitsMenethilSouthshoreAuberdine(result)
+    local sawMS, sawSA, i = false, false, nil
+    for i = 1, #(result.legs or {}) do
+        local leg = result.legs[i]
+        if leg.mode == "boat" then
+            local a = (leg.from and leg.from.label) or ""
+            local b = (leg.to and leg.to.label) or ""
+            if a:find("米奈希尔", 1, true) and b:find("南海镇", 1, true) then
+                sawMS = true
+            end
+            if a:find("南海镇", 1, true) and b:find("奥伯丁", 1, true) then
+                sawSA = true
+            end
+        end
+    end
+    return sawMS and sawSA
+end
+
+local function stayAboardGetsOffAtAuberdine(result)
+    local text = stayAboardText(result)
+    return text:find("奥伯丁", 1, true) and not text:find("南海镇", 1, true)
+end
+
+-- 1. Cycle-boat copy: stay aboard until Auberdine, not Southshore.
+-- Graph must still be Menethil → Southshore Dock → Auberdine (no direct sailing).
+local cycleCases = {
+    {
+        name = "tanaris-sw no fp cycle boat",
+        req = {
+            origin = { mapId = 1446, x = 0.51, y = 0.29 },
+            player = { faction = "alliance", level = 40 },
+            stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+        },
+    },
+    {
+        name = "wetlands-auberdine no fp cycle boat",
+        req = {
+            origin = { mapId = 1437, x = 0.10, y = 0.60 },
+            player = { faction = "alliance", level = 40 },
+            stops = { { id = "user:aub", source = "user", label = "奥伯丁", mapId = 1439, x = 0.364, y = 0.456 } },
+        },
+    },
+    {
+        name = "searing-astranaar no fp cycle boat",
+        req = {
+            origin = { mapId = 1427, x = 0.50, y = 0.55 },
+            player = { faction = "alliance", level = 40 },
+            stops = { { id = "user:ast", source = "user", label = "阿斯特兰纳", mapId = 1440, x = 0.344, y = 0.480 } },
+        },
+    },
+}
+local ci
+for ci = 1, #cycleCases do
+    local case = cycleCases[ci]
+    r = addon.Planner.Plan(case.req)
+    modes, allText = collectModes(r)
+    print("  " .. case.name .. ": status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " stay=[" .. stayAboardText(r) .. "]")
+    check(case.name .. " is ok and uses boat", r.ok == true and hasMode(modes, "boat"), tostring(r.status) .. " " .. allText)
+    check(case.name .. " path is still 米奈希尔→南海镇码头→奥伯丁", cycleBoatVisitsMenethilSouthshoreAuberdine(r), allText)
+    check(case.name .. " stay-aboard gets off at 奥伯丁 not 南海镇", stayAboardGetsOffAtAuberdine(r), stayAboardText(r))
+    check(case.name .. " does not invent a direct 米奈希尔↔奥伯丁 boat", not (allText:find("在米奈希尔港乘船前往奥伯丁", 1, true) or allText:find("在奥伯丁乘船前往米奈希尔港", 1, true)), allText)
+end
+
+-- 2. Snapshot uiMapID fills official-leg mapId when mid-route zones are unbound.
+addon.Planner.ClearMapInfo()
+addon.Planner.SetTestZoneMaps({
+    ["Stormwind City"] = 1453,
+    ["暴风城"] = 1453,
+    ["Darnassus"] = 1457,
+    ["达纳苏斯"] = 1457,
+})
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darn", source = "user", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { name = "Rut'theran Village", uiMapID = 1438, x = 0.584, y = 0.940, isUndiscovered = false },
+            { name = "Auberdine", uiMapID = 1439, x = 0.364, y = 0.456, isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+local function nodeMapIds(result, label)
+    local fromId, toId, i = nil, nil, nil
+    for i = 1, #(result.legs or {}) do
+        local leg = result.legs[i]
+        if leg.from and leg.from.label == label then
+            fromId = leg.from.mapId
+        end
+        if leg.to and leg.to.label == label then
+            toId = leg.to.mapId
+        end
+    end
+    return fromId, toId
+end
+local aubFrom, aubTo = nodeMapIds(r, "奥伯丁")
+local rutFrom, rutTo = nodeMapIds(r, "鲁瑟兰村")
+print("  unbound mid-zone with snapshot: status=" .. tostring(r.status) .. " aub=" .. tostring(aubFrom) .. "/" .. tostring(aubTo) .. " rut=" .. tostring(rutFrom) .. "/" .. tostring(rutTo))
+check("unbound Darkshore/Teldrassil still plans SW-Darnassus", r.ok == true, tostring(r.status) .. " " .. allText)
+check("snapshot fills 奥伯丁 mapId=1439", aubFrom == 1439 and aubTo == 1439, "from=" .. tostring(aubFrom) .. " to=" .. tostring(aubTo))
+check("snapshot fills 鲁瑟兰村 mapId=1438", rutFrom == 1438 and rutTo == 1438, "from=" .. tostring(rutFrom) .. " to=" .. tostring(rutTo))
+check("unbound mid-zone official legs have snapshot mapId", not officialLegsMissingMapId(r), allText)
+
+-- Same route, but Rut'theran has no snapshot uiMapID: must stay nil, not invented.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darn", source = "user", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { name = "Stormwind", uiMapID = 1453, isUndiscovered = false },
+            { name = "Rut'theran Village", isUndiscovered = false },
+            { name = "Auberdine", uiMapID = 1439, isUndiscovered = false },
+        },
+    },
+})
+_, aubTo = nodeMapIds(r, "奥伯丁")
+rutFrom, rutTo = nodeMapIds(r, "鲁瑟兰村")
+print("  snapshot without Rut'theran uiMapID: aubTo=" .. tostring(aubTo) .. " rut=" .. tostring(rutFrom) .. "/" .. tostring(rutTo))
+check("Auberdine still filled from snapshot only", aubTo == 1439, tostring(aubTo))
+check("Rut'theran mapId stays nil when unbound and snapshot has no uiMapID", rutFrom == nil and rutTo == nil, "from=" .. tostring(rutFrom) .. " to=" .. tostring(rutTo))
+
+addon.Planner.ClearMapInfo()
+addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
+
+-- 3. Sealed no-op must not reintroduce the invented Steamwheedle→Stormwind Harbor boat.
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+modes, allText = collectModes(r)
+check("sealed sea no-op does not invent 热砂港→暴风城港口 boat", not textHasFakeSteamwheedleToSW(allText), allText)
+
+-- 4. Infeasible copy mentions both docks and sailings; reason enums unchanged.
+local otherMsg = addon.Planner.DescribeUnreachableForTest(
+    { mapId = 1453, x = 0.50, y = 0.60 },
+    { { mapId = 1454, x = 0.48, y = 0.64 } }
+)
+local unknownMsg = addon.Planner.DescribeUnreachableForTest(
+    { mapId = 99991, x = 0.50, y = 0.50 },
+    { { mapId = 1453, x = 0.50, y = 0.60 } }
+)
+local sameMsg = addon.Planner.DescribeUnreachableForTest(
+    { mapId = 1453, x = 0.50, y = 0.60 },
+    { { mapId = 1429, x = 0.40, y = 0.60 } }
+)
+print("  unreachable other=" .. tostring(otherMsg))
+print("  unreachable unknown=" .. tostring(unknownMsg))
+print("  unreachable same=" .. tostring(sameMsg))
+local function mentionsNoInventedDockOrSailing(msg)
+    if not msg then
+        return false
+    end
+    local dock = msg:find("码头", 1, true)
+    local sailing = msg:find("航线", 1, true)
+    return dock and sailing and true or false
+end
+check("other-continent failure mentions 码头 and 航线", mentionsNoInventedDockOrSailing(otherMsg), otherMsg)
+check("unknown-continent failure mentions 码头 and 航线", mentionsNoInventedDockOrSailing(unknownMsg), unknownMsg)
+check("same-continent failure mentions 码头 and 航线", mentionsNoInventedDockOrSailing(sameMsg), sameMsg)
+
+-- 5. Riverglades land adjacency from official Found Photos recap.
+-- Test map id 2001 remains test-only and is not a Forever fact.
+check("riverglades hops to badlands is 1", addon.Planner.TestZoneHops("河林", "荒芜之地") == 1)
+check("riverglades hops to burning steppes is 1", addon.Planner.TestZoneHops("Riverglades", "Burning Steppes") == 1)
+check("riverglades hops to redridge is 1", addon.Planner.TestZoneHops("河林", "赤脊山") == 1)
+check("riverglades hops to swamp of sorrows is 1", addon.Planner.TestZoneHops("河林", "悲伤沼泽") == 1)
+check("riverglades is not land-adjacent to tanaris", addon.Planner.TestZoneHops("河林", "塔纳利斯") == nil)
+check("riverglades to elwynn is 2 hops via redridge", addon.Planner.TestZoneHops("河林", "艾尔文森林") == 2)
+check("classic wetlands-loch hops still 1", addon.Planner.TestZoneHops("湿地", "洛克莫丹") == 1)
 -- Compound taxi names confirm pack flight points. Player at Chillwind Camp,
 -- destination in the Hinterlands, Aerie Peak opened under a compound name:
 -- fly to Aerie Peak, do not detour via Stormwind. This does not change the
