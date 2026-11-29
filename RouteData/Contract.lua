@@ -191,10 +191,14 @@ Flight discovery:
   usable". The plugin should snapshot C_TaxiMap.GetTaxiNodesForMap on the
   current map and related maps (parents/children and stop maps), persist
   confirmed discovered nodeIDs in WayorderDB, and put those IDs in
-  player.discoveredTaxiNodes. The planner uses discoveredTaxiNodes plus the
-  taxi snapshot (matched by name to the static pack; the pack does not
-  invent C_TaxiMap numeric IDs). Walking to an undiscovered flight master
-  to learn it is allowed; flying from or to that node is not.
+  player.discoveredTaxiNodes. The static pack does not contain C_TaxiMap
+  numeric IDs, and the planner will not invent them. A named taxi snapshot
+  is required to mark pack flight points as opened (matched by name /
+  nameCN). discoveredTaxiNodes IDs alone, without a snapshot that carries
+  those names, do not confirm discovery of a pack node; numeric IDs only
+  confirm a snapshot node that already has the same nodeID. Walking to an
+  undiscovered flight master to learn it is allowed; flying from or to
+  that node is not.
 
 Detours (Phase 1 incremental; does not change 0.1 main fields):
   Planning is one open tour of every checked stop that has coordinates
@@ -282,20 +286,27 @@ Land fallback and sea crossings (Phase 1 incremental; does not change
   still disconnected, phase 2 adds cheaper feeder edges from virtuals
   to same-continent transit nodes that already have verified
   coordinates (so "walk to a flight point, then fly" stays cheaper
-  than "ride straight to the destination"). A feeder is added only
-  from a virtual that is still off the official transit network
-  (cannot already reach a flight, boat, zeppelin, tram, or portal
-  edge). If official transport already carries that point (for
-  example Searing Gorge already reaches Booty Bay by flight), the
-  planner must not add a cheaper cross-zone land shortcut to Booty
-  Bay, Powderfuse Port, or another same-continent dock that would
-  displace the flight, just because the Kalimdor side still needs a
-  last-mile ride to Maraudon. Last-mile feeders on a still-
-  disconnected stretch remain allowed. Only if the tour is still
+  than "ride straight to the destination"). A feeder V→T is added
+  only when V cannot already reach T, and either V is still off the
+  official transit network or some other virtual can already reach T
+  (last-mile to a landing the other side has arrived at). Being able
+  to board some official edge is not enough to skip all feeders --
+  reaching Steamwheedle Port does not mean the player has reached
+  Stormwind. If official transport already carries that point to the
+  needed port (for example Searing Gorge already reaches Booty Bay by
+  flight), the planner must not add a cheaper cross-zone land shortcut
+  to Booty Bay, Powderfuse Port, or another same-continent dock that
+  would displace the flight. Last-mile feeders on a still-disconnected
+  stretch remain allowed. Feeder cost is one default-zone width for a
+  same-zone or adjacent-zone hop, then more for each extra zone hop
+  (classic / pack zone adjacency, not a road mesh), so a closer
+  recorded landing is preferred over a long ride from a farther one.
+  Official flight / boat / zeppelin / tram / portal legs, and same-zone
+  walks between static nodes, receive from/to.mapId from the node's
+  resolved zone map when that binding is known. Only if the tour is still
   disconnected does phase 3 add a direct same-continent land fallback
   between virtuals (internal cost of several default-zone widths at
-  ground speed). Feeder edges use a lower internal cost (one default
-  zone width). Cross-zone land legs are provisional, estSeconds stays
+  ground speed). Cross-zone land legs are provisional, estSeconds stays
   nil, and a warning says this is not a terrain mesh. Do not invent
   coordinates or a road network.
 
@@ -310,11 +321,12 @@ Land fallback and sea crossings (Phase 1 incremental; does not change
   Crossing the sea is not a failure reason. If the player is inland,
   plan walk/ride to a known dock or boat/zeppelin endpoint that already
   has verified coordinates, then a recorded boat/zeppelin/portal leg.
-  Unused or coordinate-less docks are not given invented positions.
-  When a recorded crossing exists, use it. When transit data is
-  incomplete but both continents have verified sea endpoints, add a
-  provisional untimed boat suggestion between those existing points
-  after the land-to-port legs -- still not an invented dock. Hard-avoid
+  Unused or coordinate-less docks are not given invented positions
+  (do not invent dock coordinates). When a recorded crossing exists,
+  use it. Sea travel may only use boat or zeppelin pairings already
+  listed in the transport pack; do not invent a route between two
+  docks just because both have coordinates (do not invent sailings).
+  Hard-avoid
   (enemy capital / enemy flight point / guarded outpost) is still
   applied first so official transport prefers to go around; if that
   disconnects the graph, offer a land fallback with a danger_zone
