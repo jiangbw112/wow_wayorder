@@ -3570,7 +3570,20 @@
       "estSeconds": null,
       "confidence": "client",
       "newInForever": false,
-      "notes": "中立船。藏宝海湾停靠用城镇码头，联盟/部落飞点都靠近港口；图中 from 用 booty_bay_alliance 仅作地点，双方可乘。"
+      "notes": "中立船。藏宝海湾停靠用城镇码头，联盟/部落飞点都靠近港口、坐标已核实。from 挂在 booty_bay_alliance；同一条航线另见 boat:booty_bay_horde__ratchet，以便部落在起点不在荆棘谷、联盟飞点被硬躲开时也能入图。不编造码头坐标或新航线。"
+    },
+    {
+      "id": "boat:booty_bay_horde__ratchet",
+      "from": "booty_bay_horde",
+      "to": "ratchet",
+      "mode": "boat",
+      "faction": "neutral",
+      "oneWay": false,
+      "requiresDiscovered": false,
+      "estSeconds": null,
+      "confidence": "client",
+      "newInForever": false,
+      "notes": "与 boat:booty_bay__ratchet 为同一条已收录的中立船，改挂已核实的部落飞点坐标。不是新航线，不编造码头坐标。"
     },
     {
       "id": "boat:feathermoon__forgotten_coast",
