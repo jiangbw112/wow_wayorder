@@ -66,6 +66,7 @@ _G.GetItemCooldown = function(id)
     check("hearth uses item id 6948", id == 6948, tostring(id))
     return 0, 0
 end
+addon.Util.BindHearthCooldownAPI()
 known, ready, remain = addon.Util.HearthCooldown()
 check("cooldown known ready", known == true and ready == true and remain == 0, tostring(known) .. "," .. tostring(ready) .. "," .. tostring(remain))
 
@@ -73,6 +74,7 @@ check("cooldown known ready", known == true and ready == true and remain == 0, t
 _G.GetItemCooldown = function(id)
     return 50, 3600
 end
+addon.Util.BindHearthCooldownAPI()
 _G.GetTime = function() return 80 end
 known, ready, remain = addon.Util.HearthCooldown()
 check("cooldown known not ready", known == true and ready == false and remain == 3570, tostring(known) .. "," .. tostring(ready) .. "," .. tostring(remain))
@@ -87,6 +89,7 @@ end
 _G.GetItemCooldown = function(id)
     return "secret", "secret"
 end
+addon.Util.BindHearthCooldownAPI()
 known, ready, remain = addon.Util.HearthCooldown()
 check("unreadable cooldown is unknown", known == false and ready == nil and remain == nil)
 
@@ -106,6 +109,7 @@ _G.C_Container = {
         return 0, 0
     end,
 }
+addon.Util.BindHearthCooldownAPI()
 _G.GetTime = function() return 1 end
 
 local refreshed
@@ -143,11 +147,34 @@ check("plan-time snapshot uses current and stop maps", refreshed and refreshed.m
 _G.C_Container = nil
 _G.GetItemCooldown = nil
 _G.C_Item = nil
+addon.Util.BindHearthCooldownAPI()
 request = addon.RouteData.BuildRequest({})
 check("unknown cooldown omits known or sets falsy", request.player.hearthCooldownKnown == nil or request.player.hearthCooldownKnown == false, tostring(request.player.hearthCooldownKnown))
 check("unknown cooldown ready is nil", request.player.hearthReady == nil)
 check("unknown cooldown remaining is nil", request.player.hearthCooldownRemaining == nil)
 check("bind still written when cooldown unknown", request.player.bindLocation == "Lion's Pride Inn")
+
+-- Binding is sticky: replacing the global after Bind is ignored until rebind.
+local boundCalls = 0
+_G.GetItemCooldown = function(id)
+    boundCalls = boundCalls + 1
+    return 0, 0
+end
+addon.Util.BindHearthCooldownAPI()
+local reboundCalls = 0
+_G.GetItemCooldown = function(id)
+    reboundCalls = reboundCalls + 1
+    return 1, 1
+end
+known, ready, remain = addon.Util.HearthCooldown()
+check("cooldown uses load/bind snapshot, not later global", boundCalls == 1 and reboundCalls == 0 and known == true and ready == true, tostring(boundCalls) .. "," .. tostring(reboundCalls))
+addon.Util.BindHearthCooldownAPI()
+known, ready, remain = addon.Util.HearthCooldown()
+check("rebind picks up new cooldown API", reboundCalls == 1 and known == true, tostring(reboundCalls) .. "," .. tostring(known))
+_G.GetItemCooldown = nil
+_G.C_Container = nil
+_G.C_Item = nil
+addon.Util.BindHearthCooldownAPI()
 
 -- No use/cast APIs in this helper file.
 local utilSrc

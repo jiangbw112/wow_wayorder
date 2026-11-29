@@ -32,6 +32,16 @@ L.NEED_PIN = "当前没有官方用户路点。请先在地图上设点，或把
 L.USAGE_ADD = "用法：/wayorder add <list 序号或任务ID>"
 L.USAGE_REMOVE = "用法：/wayorder remove <停靠点序号或 stopId>"
 
+L.QUEST_LIST_ALL = "任务日志（待交优先显示在日志顺序中）："
+L.QUEST_LIST_TURNINS = "待交任务："
+L.QUEST_FLAG_TURNIN = "待交"
+L.QUEST_FLAG_PROGRESS = "进行中"
+L.QUEST_LIST_ADD_HINT = "添加：/wayorder add <序号或任务ID>"
+
+L.PROGRESS_VISITED = "已过"
+L.PROGRESS_CURRENT = "当前"
+L.PROGRESS_PENDING = "未到"
+
 L.ROUTE_NEED_CONFIRM = "已超过默认上限 8 个停靠。请先缩范围，或输入 /wayorder route confirm 以使用近似访问顺序规划。"
 L.ROUTE_ALTS = "最多三条建议路线（只保留真正不同的走法）。用 /wayorder pick 1|2|3 选一条。"
 L.ROUTE_NO_ALTS = "当前没有可选用的路线。"

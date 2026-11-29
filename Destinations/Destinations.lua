@@ -1,4 +1,7 @@
 -- Wayorder: stop selection, soft limit 8, hard cap 12. Does not auto-fill zone quests.
+-- Internal stop fields are the 0.1 contract names: id, questId, mapId, label.
+-- SavedVariables and first-slice readers still see stopId, questID, uiMapID, title
+-- aliases written at the NormalizeStored / Persist boundary.
 local addonName, addon = ...
 local Destinations = {}
 addon.Destinations = Destinations
@@ -16,8 +19,33 @@ local function EnsureDB()
     end
 end
 
+-- Compatibility aliases for WayorderDB and older readers. Canonical fields
+-- stay authoritative; aliases are mirrored only at this boundary.
+local function ApplyCompatAliases(s)
+    if type(s) ~= "table" then
+        return s
+    end
+    if s.id ~= nil then
+        s.stopId = s.id
+    end
+    if s.questId ~= nil then
+        s.questID = s.questId
+    end
+    if s.mapId ~= nil then
+        s.uiMapID = s.mapId
+    end
+    if s.label ~= nil then
+        s.title = s.label
+    end
+    return s
+end
+
 local function Persist()
     EnsureDB()
+    local i
+    for i = 1, #stops do
+        ApplyCompatAliases(stops[i])
+    end
     WayorderDB.stops = stops
     WayorderDB.nextMapSeq = nextMapSeq
     WayorderDB.focusIndex = focusIndex
@@ -25,9 +53,8 @@ local function Persist()
 end
 
 local function FindIndex(stopId)
-    local i
     for i = 1, #stops do
-        if stops[i].stopId == stopId then
+        if (stops[i].id or stops[i].stopId) == stopId then
             return i
         end
     end
@@ -89,12 +116,7 @@ local function MakeQuestStop(entry)
         hasOfficialCoords = not not entry.hasOfficialCoords,
         missingCoordsReason = entry.missingCoordsReason,
         coordSource = entry.coordSource,
-        -- kept so saved variables from the first slice still load
-        stopId = id,
         kind = entry.kind,
-        questID = entry.questID,
-        title = entry.title,
-        uiMapID = entry.uiMapID,
     }
 end
 
@@ -151,10 +173,7 @@ function Destinations.AddMapPoint(uiMapID, x, y, title)
         hasOfficialCoords = false,
         missingCoordsReason = nil,
         coordSource = "user",
-        stopId = stopId,
         kind = addon.KIND_MAP_POINT,
-        title = label,
-        uiMapID = uiMapID,
     })
     if not focusIndex or focusIndex < 1 then
         focusIndex = #stops
@@ -191,20 +210,55 @@ function Destinations.Clear()
     Persist()
 end
 
+local function AdjustFocusAfterRemove(removedIndex)
+    if focusIndex == removedIndex then
+        if focusIndex > #stops then
+            focusIndex = #stops
+        end
+    elseif focusIndex > removedIndex then
+        focusIndex = focusIndex - 1
+    end
+end
+
 function Destinations.RefreshQuestStops()
     local changed = false
-    local i
-    for i = 1, #stops do
+    local canDrop = addon.QuestLog and addon.QuestLog.CanDropMissing
+    local byId = nil
+    if addon.QuestLog then
+        if addon.QuestLog.Invalidate then
+            addon.QuestLog.Invalidate()
+        end
+        if addon.QuestLog.Capture then
+            local _, index = addon.QuestLog.Capture()
+            byId = index
+        elseif addon.QuestLog.Enumerate then
+            byId = {}
+            local entries = addon.QuestLog.Enumerate()
+            local i
+            for i = 1, #entries do
+                if entries[i].questID then
+                    byId[entries[i].questID] = entries[i]
+                end
+            end
+        end
+    end
+
+    local i = 1
+    while i <= #stops do
         local s = stops[i]
-        if s.questID then
-            local entry = addon.QuestLog.Find(s.questID)
+        local questId = s.questId or s.questID
+        if questId then
+            local entry = byId and byId[questId]
             if entry then
-                local prevKind, prevMap, prevX, prevY, prevOfficial, prevSource = s.kind, s.mapId or s.uiMapID, s.x, s.y, s.hasOfficialCoords, s.coordSource
+                local prevKind = s.kind
+                local prevMap = s.mapId or s.uiMapID
+                local prevX, prevY = s.x, s.y
+                local prevOfficial, prevSource = s.hasOfficialCoords, s.coordSource
+                local prevLabel = s.label or s.title
+                local prevMissing = s.missingCoordsReason
                 s.kind = entry.kind
                 s.source = SourceFromKind(entry.kind)
-                s.title = entry.title
                 s.label = entry.title
-                s.uiMapID = entry.uiMapID
                 s.mapId = entry.uiMapID
                 s.x = entry.x
                 s.y = entry.y
@@ -214,25 +268,46 @@ function Destinations.RefreshQuestStops()
                 s.id = s.id or s.stopId
                 s.questId = s.questId or s.questID
                 if prevKind ~= s.kind or prevMap ~= s.mapId or prevX ~= s.x or prevY ~= s.y
-                    or (not not prevOfficial) ~= s.hasOfficialCoords or prevSource ~= s.coordSource then
+                    or (not not prevOfficial) ~= s.hasOfficialCoords or prevSource ~= s.coordSource
+                    or prevLabel ~= s.label or prevMissing ~= s.missingCoordsReason then
                     changed = true
                 end
+                i = i + 1
+            elseif canDrop and canDrop(questId) then
+                -- Seen this session and now gone, or never seen and the log
+                -- has settled after login. An empty login flash must not
+                -- reach here for unseen saved stops.
+                table.remove(stops, i)
+                AdjustFocusAfterRemove(i)
+                changed = true
+            else
+                -- Unready, first ready snapshot, or empty flash: keep it.
+                i = i + 1
             end
+        else
+            i = i + 1
         end
     end
-    Persist()
+    -- Drop the batch snapshot so later Find/Enumerate scan the live log
+    -- (in-game /wayorder list, add, and offline tests that mutate stubs).
+    if addon.QuestLog and addon.QuestLog.Invalidate then
+        addon.QuestLog.Invalidate()
+    end
+    if changed then
+        Persist()
+    end
     return changed
 end
 
 local function NormalizeStored(s)
+    if type(s) ~= "table" then
+        return s
+    end
+    -- One-time migration of pre-0.1 / first-slice alias fields.
     s.id = s.id or s.stopId
-    s.stopId = s.stopId or s.id
     s.questId = s.questId or s.questID
-    s.questID = s.questID or s.questId
     s.mapId = s.mapId or s.uiMapID
-    s.uiMapID = s.uiMapID or s.mapId
     s.label = s.label or s.title
-    s.title = s.title or s.label
     if not s.source then
         if s.kind == addon.KIND_QUEST_PROGRESS then
             s.source = "quest_objective"
@@ -251,7 +326,7 @@ local function NormalizeStored(s)
     elseif s.hasOfficialCoords and not s.coordSource then
         s.coordSource = "official"
     end
-    return s
+    return ApplyCompatAliases(s)
 end
 
 function Destinations.Restore()
