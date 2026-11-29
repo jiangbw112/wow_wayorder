@@ -190,13 +190,15 @@ local function planFromSnapshot()
     })
 end
 
--- No confirmed taximap records: should ride to Booty Bay, then boat.
+-- No confirmed taximap records: still go to a recorded port and take a
+-- recorded boat (closer Menethil / Auberdine is fine; not a single
+-- cross-ocean ride, and not an invented sailing).
 local r = planFromSnapshot()
 local modes, allText = collectModes(r)
 print("  no-discovery SG-Ashenvale: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " legs=" .. allText)
 check("no discovery still finds a sea route", r.ok == true and (hasMode(modes, "boat") or hasMode(modes, "zeppelin")), tostring(r.status) .. " " .. table.concat(modes, ","))
 check("no discovery is not a flight route", not hasMode(modes, "flight"), table.concat(modes, ","))
-check("no discovery rides toward Booty Bay", textHas(allText, "藏宝海湾", "Booty Bay"), allText)
+check("no discovery rides to a recorded port", textHas(allText, "藏宝海湾", "Booty Bay", "米奈希尔港", "Menethil", "奥伯丁", "Auberdine"), allText)
 
 -- Open the taxi map once; persist Current/Reachable under Chinese names
 -- (no numeric nodeIDs), then close the map and plan from the local record.
@@ -346,6 +348,28 @@ check("EK+Ratchet SG-Maraudon still crosses the sea", hasMode(modes, "boat") or 
 check("EK+Ratchet SG-Maraudon first rides to Thorium Point", firstLegMentions(r, "瑟银哨塔", "Thorium Point"), allText)
 check("EK+Ratchet SG-Maraudon then flies", modes[2] == "flight", table.concat(modes, ","))
 check("EK+Ratchet SG-Maraudon does not start by riding to Booty Bay", not startsWithRideToBooty(r), allText)
+do
+    local tookBoat, longFromTheramore = false, false
+    local j
+    for j = 1, #(r.legs or {}) do
+        local leg = r.legs[j]
+        local fromL = leg.from and (leg.from.label or "") or ""
+        local toL = leg.to and (leg.to.label or "") or ""
+        local inst = leg.instruction or ""
+        local blob = fromL .. " " .. toL .. " " .. inst
+        if leg.mode == "boat" and (blob:find("藏宝海湾", 1, true) or blob:find("Booty Bay", 1, true))
+            and (blob:find("棘齿城", 1, true) or blob:find("Ratchet", 1, true)) then
+            tookBoat = true
+        end
+        if (leg.mode == "ride" or leg.mode == "walk")
+            and (fromL:find("塞拉摩", 1, true) or fromL:find("Theramore", 1, true))
+            and (toL:find("玛拉顿", 1, true) or toL:find("Maraudon", 1, true) or inst:find("玛拉顿", 1, true)) then
+            longFromTheramore = true
+        end
+    end
+    check("EK+Ratchet SG-Maraudon takes the Booty Bay–Ratchet boat", tookBoat, allText)
+    check("EK+Ratchet SG-Maraudon does not long-ride from Theramore", not longFromTheramore, allText)
+end
 
 local ekPlusTheramoreNijel = {}
 for i = 1, #ekOnlyTaxi do

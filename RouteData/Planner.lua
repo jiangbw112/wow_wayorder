@@ -38,6 +38,12 @@ local CROSS_ZONE_WALK_ZONES = 3
 -- transit node (flight/dock/portal) when the official graph is still disconnected.
 -- Feeder + an untimed flight hop must stay cheaper than a direct cross-zone ride.
 local TRANSIT_FEEDER_ZONES = 1
+-- Additional default-zone widths charged for each extra zone hop after the
+-- first, so a closer landing (Ratchet) is cheaper than a long ride from a
+-- farther one (Theramore). The first hop stays at TRANSIT_FEEDER_ZONES so
+-- "walk to a nearby flight point, then fly" remains cheaper than a direct
+-- CROSS_ZONE_WALK_ZONES ride.
+local FEEDER_EXTRA_HOP_ZONES = 2
 
 local mapInfoOverride = {}
 local zoneToMapId = {}
@@ -535,6 +541,11 @@ local function BuildDiscovery(request, byId)
     -- Unknown is treated as not discovered: only confirmed flight points may
     -- be used for flight legs. Walking to an undiscovered flight master is
     -- still allowed elsewhere.
+    -- The static pack does not contain C_TaxiMap numeric IDs, and this
+    -- planner will not invent them. player.discoveredTaxiNodes alone cannot
+    -- mark a pack node as opened; a taxi snapshot with node names (matched
+    -- to pack name / nameCN) is required. Numeric IDs only confirm a
+    -- snapshot node that already carries the same nodeID.
     if discoveredNameOverride then
         return function(id)
             if discoveredNameOverride[id] then
@@ -1216,11 +1227,25 @@ local function ExactOrder(ids, matrix, originKey)
     return best, bestC
 end
 
+local function ResolveNodeMapId(node)
+    if not node then
+        return nil
+    end
+    return Planner.ResolveZoneMapId(node.zone) or Planner.ResolveZoneMapId(node.zoneCN)
+end
+
 -- Build graph edges after virtual points exist.
 local function FillStaticEdges(graph, request, profile, pack, byId, exceptionIds, discovery, mapOfNode)
     local playerFaction = request.player.faction
     local level = request.player.level or 1
     local i
+    mapOfNode = mapOfNode or {}
+    for i = 1, #(pack.nodes or {}) do
+        local n = pack.nodes[i]
+        if n and mapOfNode[n.id] == nil then
+            mapOfNode[n.id] = ResolveNodeMapId(n)
+        end
+    end
 
     local function allowNode(node)
         if not node or node.routable == false then
@@ -1397,13 +1422,6 @@ function Planner.ContinentOfMap(mapId)
     return ContinentOfMap(mapId)
 end
 
-local function ResolveNodeMapId(node)
-    if not node then
-        return nil
-    end
-    return Planner.ResolveZoneMapId(node.zone) or Planner.ResolveZoneMapId(node.zoneCN)
-end
-
 local function NodeOnPlaceMap(node, place)
     if not node or not place or place.mapId == nil then
         return false
@@ -1489,6 +1507,205 @@ local function VirtHostile(virt, allVirts, hostilePair)
     return false
 end
 
+-- Classic / pack zone adjacency for last-mile feeder costing only.
+-- Not a road mesh, not travel seconds, and not invented coordinates.
+-- Unknown or unlisted pairs fall back to CROSS_ZONE_WALK_ZONES hops.
+local ZONE_NAME_CANON = {
+    ["提瑞斯法林地"] = "tirisfal glades",
+    ["银松森林"] = "silverpine forest",
+    ["希尔斯布莱德丘陵"] = "hillsbrad foothills",
+    ["奥特兰克山脉"] = "alterac mountains",
+    ["阿拉希高地"] = "arathi highlands",
+    ["辛特兰"] = "the hinterlands",
+    ["西瘟疫之地"] = "western plaguelands",
+    ["东瘟疫之地"] = "eastern plaguelands",
+    ["湿地"] = "wetlands",
+    ["洛克莫丹"] = "loch modan",
+    ["丹莫罗"] = "dun morogh",
+    ["铁炉堡"] = "ironforge",
+    ["荒芜之地"] = "badlands",
+    ["灼热峡谷"] = "searing gorge",
+    ["燃烧平原"] = "burning steppes",
+    ["赤脊山"] = "redridge mountains",
+    ["艾尔文森林"] = "elwynn forest",
+    ["暴风城"] = "stormwind city",
+    ["西部荒野"] = "westfall",
+    ["暮色森林"] = "duskwood",
+    ["逆风小径"] = "deadwind pass",
+    ["悲伤沼泽"] = "swamp of sorrows",
+    ["诅咒之地"] = "blasted lands",
+    ["荆棘谷"] = "stranglethorn vale",
+    ["幽暗城"] = "undercity",
+    ["泰达希尔"] = "teldrassil",
+    ["达纳苏斯"] = "darnassus",
+    ["黑海岸"] = "darkshore",
+    ["灰谷"] = "ashenvale",
+    ["艾萨拉"] = "azshara",
+    ["费伍德森林"] = "felwood",
+    ["月光林地"] = "moonglade",
+    ["冬泉谷"] = "winterspring",
+    ["海加尔山"] = "mount hyjal",
+    ["石爪山"] = "stonetalon mountains",
+    ["凄凉之地"] = "desolace",
+    ["贫瘠之地"] = "the barrens",
+    ["杜隆塔尔"] = "durotar",
+    ["奥格瑞玛"] = "orgrimmar",
+    ["莫高雷"] = "mulgore",
+    ["雷霆崖"] = "thunder bluff",
+    ["尘泥沼泽"] = "dustwallow marsh",
+    ["千针石林"] = "thousand needles",
+    ["塔纳利斯"] = "tanaris",
+    ["安戈洛环形山"] = "un'goro crater",
+    ["希利苏斯"] = "silithus",
+    ["菲拉斯"] = "feralas",
+    ["河林"] = "riverglades",
+}
+
+local ZONE_ADJACENCY = {
+    { "tirisfal glades", "silverpine forest" },
+    { "tirisfal glades", "western plaguelands" },
+    { "tirisfal glades", "undercity" },
+    { "silverpine forest", "hillsbrad foothills" },
+    { "hillsbrad foothills", "alterac mountains" },
+    { "hillsbrad foothills", "arathi highlands" },
+    { "hillsbrad foothills", "western plaguelands" },
+    { "alterac mountains", "western plaguelands" },
+    { "western plaguelands", "eastern plaguelands" },
+    { "western plaguelands", "the hinterlands" },
+    { "eastern plaguelands", "the hinterlands" },
+    { "arathi highlands", "the hinterlands" },
+    { "arathi highlands", "wetlands" },
+    { "wetlands", "loch modan" },
+    { "loch modan", "dun morogh" },
+    { "loch modan", "badlands" },
+    { "dun morogh", "ironforge" },
+    { "badlands", "searing gorge" },
+    { "searing gorge", "burning steppes" },
+    { "burning steppes", "redridge mountains" },
+    { "redridge mountains", "elwynn forest" },
+    { "redridge mountains", "duskwood" },
+    { "redridge mountains", "swamp of sorrows" },
+    { "elwynn forest", "stormwind city" },
+    { "elwynn forest", "westfall" },
+    { "elwynn forest", "duskwood" },
+    { "westfall", "duskwood" },
+    { "duskwood", "deadwind pass" },
+    { "duskwood", "stranglethorn vale" },
+    { "deadwind pass", "swamp of sorrows" },
+    { "swamp of sorrows", "blasted lands" },
+    { "darkshore", "ashenvale" },
+    { "darkshore", "felwood" },
+    { "ashenvale", "felwood" },
+    { "ashenvale", "stonetalon mountains" },
+    { "ashenvale", "the barrens" },
+    { "ashenvale", "azshara" },
+    { "felwood", "moonglade" },
+    { "felwood", "winterspring" },
+    { "moonglade", "winterspring" },
+    { "winterspring", "mount hyjal" },
+    { "stonetalon mountains", "the barrens" },
+    { "stonetalon mountains", "desolace" },
+    { "desolace", "feralas" },
+    { "the barrens", "durotar" },
+    { "durotar", "orgrimmar" },
+    { "the barrens", "mulgore" },
+    { "mulgore", "thunder bluff" },
+    { "the barrens", "dustwallow marsh" },
+    { "the barrens", "thousand needles" },
+    { "dustwallow marsh", "thousand needles" },
+    { "thousand needles", "tanaris" },
+    { "thousand needles", "feralas" },
+    { "tanaris", "un'goro crater" },
+    { "un'goro crater", "silithus" },
+    { "feralas", "silithus" },
+    { "teldrassil", "darnassus" },
+}
+
+local zoneAdjGraph = nil
+
+local function CanonZoneName(name)
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    local key = string.lower(name)
+    return ZONE_NAME_CANON[name] or ZONE_NAME_CANON[key] or key
+end
+
+local function EnsureZoneAdjGraph()
+    if zoneAdjGraph then
+        return zoneAdjGraph
+    end
+    zoneAdjGraph = {}
+    local i, a, b
+    local function link(x, y)
+        x, y = CanonZoneName(x), CanonZoneName(y)
+        if not x or not y or x == y then
+            return
+        end
+        zoneAdjGraph[x] = zoneAdjGraph[x] or {}
+        zoneAdjGraph[y] = zoneAdjGraph[y] or {}
+        zoneAdjGraph[x][y] = true
+        zoneAdjGraph[y][x] = true
+    end
+    for i = 1, #ZONE_ADJACENCY do
+        a, b = ZONE_ADJACENCY[i][1], ZONE_ADJACENCY[i][2]
+        link(a, b)
+    end
+    return zoneAdjGraph
+end
+
+local function ZoneHops(nameA, nameB)
+    local a, b = CanonZoneName(nameA), CanonZoneName(nameB)
+    if not a or not b then
+        return nil
+    end
+    if a == b then
+        return 0
+    end
+    local g = EnsureZoneAdjGraph()
+    if not g[a] or not g[b] then
+        return nil
+    end
+    local q, dist, head = { a }, { [a] = 0 }, 1
+    while head <= #q do
+        local cur = q[head]
+        head = head + 1
+        if cur == b then
+            return dist[cur]
+        end
+        local nb
+        for nb, _ in pairs(g[cur] or {}) do
+            if dist[nb] == nil then
+                dist[nb] = dist[cur] + 1
+                q[#q + 1] = nb
+            end
+        end
+    end
+    return nil
+end
+
+local function ZoneNameOfPlace(place)
+    if not place or place.mapId == nil then
+        return nil
+    end
+    local info = Planner.ResolveMap(place.mapId)
+    if not info then
+        return nil
+    end
+    return info.zone or info.name or info.zoneCN
+end
+
+local function FeederZoneWidths(fromPlace, toNode)
+    local hops = ZoneHops(ZoneNameOfPlace(fromPlace), toNode and (toNode.zone or toNode.zoneCN))
+    if hops == nil then
+        hops = CROSS_ZONE_WALK_ZONES
+    end
+    if hops <= 1 then
+        return TRANSIT_FEEDER_ZONES
+    end
+    return TRANSIT_FEEDER_ZONES + (hops - 1) * FEEDER_EXTRA_HOP_ZONES
+end
+
 -- Phase 1: same-map direct walk/ride among virtuals (includes a short
 -- hop to a local flight master on the same map). Never a last-resort edge.
 local function AddSameMapVirtualWalks(graph, newVirts, allVirts, level)
@@ -1518,20 +1735,19 @@ local function AddSameMapVirtualWalks(graph, newVirts, allVirts, level)
     end
 end
 
--- True when src can already reach a node that has an official transit
--- edge (flight / boat / zeppelin / tram / portal). Same-map walk/ride
--- and land feeders do not count: standing next to an undiscovered
--- flight master is not yet "on" the official network.
+-- True when the reached-set can already reach a node that has an official
+-- transit edge (flight / boat / zeppelin / tram / portal). Same-map
+-- walk/ride and land feeders do not count: standing next to an
+-- undiscovered flight master is not yet "on" the official network.
 local function IsOfficialTransitMode(mode)
     return mode == "flight" or mode == "boat" or mode == "zeppelin"
         or mode == "tram" or mode == "portal"
 end
 
-local function ReachesOfficialTransit(graph, src)
-    if not graph or not graph.adj or not graph.adj[src] then
+local function DistReachesOfficialTransit(graph, dist)
+    if not graph or not dist then
         return false
     end
-    local dist = Dijkstra(graph, src)
     local id, adj, i
     for id, _ in pairs(dist) do
         adj = graph.adj[id] or {}
@@ -1544,45 +1760,85 @@ local function ReachesOfficialTransit(graph, src)
     return false
 end
 
+-- Kept for tests / call sites: can this source already board official transit?
+local function ReachesOfficialTransit(graph, src)
+    if not graph or not graph.adj or not graph.adj[src] then
+        return false
+    end
+    return DistReachesOfficialTransit(graph, Dijkstra(graph, src))
+end
+
 -- Phase 2: connect virtuals to same-continent transit nodes that already
 -- have coordinates, so an inland player can reach a flight point or dock.
--- Cheaper than a direct cross-zone ride to the destination.
--- Only add feeders from a virtual that is still off the official transit
--- network. If it can already fly or take a boat/zeppelin/tram/portal,
--- do not add a 1-zone land shortcut to some other port (e.g. Searing
--- Gorge already reaches Booty Bay via Thorium Point → Ironforge →
--- Stormwind, so a land ride to Booty Bay or Powderfuse Port must not
--- undercut that path just because the Kalimdor side still needs a
--- last-mile ride). Last-mile feeders on a still-disconnected stretch
--- remain allowed (e.g. Ratchet → Maraudon when no Desolace flight is known).
+-- Feeder cost is one zone for an adjacent/same-zone hop, then more for
+-- each extra zone hop, so a closer landing is preferred.
+--
+-- A feeder V→T is added only when V cannot already reach T, and either:
+--   * V is still off the official transit network (needs a way onto it), or
+--   * some other virtual can already reach T (last-mile / joining the
+--     landing the other side already arrived at).
+-- Being able to board *some* official edge is not enough to skip feeders:
+-- a Tanaris player who can take Steamwheedle → Powderfuse has not
+-- automatically reached Stormwind, and the Stormwind side may still need
+-- a last-mile feeder to that landing. Do not add a cheaper land shortcut
+-- to a same-continent port already on V's official path (e.g. Searing
+-- Gorge already flies to Booty Bay, so no origin→Booty Bay / Powderfuse
+-- feeder just because Maraudon still needs a last mile).
 local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
     if not newVirts or #newVirts == 0 then
         return
     end
     allVirts = allVirts or newVirts
-    local i, ni
+    local reachedBy, onOfficial = {}, {}
+    local i, u, ni
+    for i = 1, #allVirts do
+        local virt = allVirts[i]
+        if virt and virt.id and graph.adj[virt.id] then
+            reachedBy[virt.id] = Dijkstra(graph, virt.id)
+        else
+            reachedBy[virt.id] = {}
+        end
+        onOfficial[virt.id] = DistReachesOfficialTransit(graph, reachedBy[virt.id])
+    end
     for i = 1, #newVirts do
         local virt = newVirts[i]
         local vCont = ContinentOfMap(virt.place.mapId)
         if vCont and HasCoords(virt.place) then
-            if ReachesOfficialTransit(graph, virt.id) then
-                -- Already on the official network; last-mile feeders belong
-                -- only on the still-disconnected side.
-            else
-                local hostile = VirtHostile(virt, allVirts, hostilePair)
-                for ni = 1, #(pack.nodes or {}) do
-                    local n = pack.nodes[ni]
-                    if IsTransitNode(n) and NodeUsable(n, request, playerFaction, exceptionIds)
-                        and HasCoords(n) and not NodeOnPlaceMap(n, virt.place)
-                        and n.continent == vCont then
-                        local nMap = ResolveNodeMapId(n)
-                        local nPlace = PlaceFromNode(n, nMap)
-                        nPlace.label = n.nameCN or n.name or nPlace.label
-                        local e1 = MakeLandFallbackEdge(virt.place, nPlace, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
-                        local e2 = MakeLandFallbackEdge(nPlace, virt.place, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
-                        ApplyHostileWeight(e1, n, playerFaction, profile, request)
-                        AddEdge(graph, virt.id, n.id, e1)
-                        AddEdge(graph, n.id, virt.id, e2)
+            local reached = reachedBy[virt.id] or {}
+            local hostile = VirtHostile(virt, allVirts, hostilePair)
+            for ni = 1, #(pack.nodes or {}) do
+                local n = pack.nodes[ni]
+                if IsTransitNode(n) and NodeUsable(n, request, playerFaction, exceptionIds)
+                    and HasCoords(n) and not NodeOnPlaceMap(n, virt.place)
+                    and n.continent == vCont then
+                    if reached[n.id] ~= nil then
+                        -- Already on this official (or earlier) path;
+                        -- do not undercut it with a land shortcut.
+                    else
+                        local useful = not onOfficial[virt.id]
+                        if not useful then
+                            for u = 1, #allVirts do
+                                local other = allVirts[u]
+                                if other.id ~= virt.id then
+                                    local oReached = reachedBy[other.id]
+                                    if oReached and oReached[n.id] ~= nil then
+                                        useful = true
+                                        break
+                                    end
+                                end
+                            end
+                        end
+                        if useful then
+                            local nMap = ResolveNodeMapId(n)
+                            local nPlace = PlaceFromNode(n, nMap)
+                            nPlace.label = n.nameCN or n.name or nPlace.label
+                            local zones = FeederZoneWidths(virt.place, n)
+                            local e1 = MakeLandFallbackEdge(virt.place, nPlace, "same_continent", level, hostile, zones)
+                            local e2 = MakeLandFallbackEdge(nPlace, virt.place, "same_continent", level, hostile, zones)
+                            ApplyHostileWeight(e1, n, playerFaction, profile, request)
+                            AddEdge(graph, virt.id, n.id, e1)
+                            AddEdge(graph, n.id, virt.id, e2)
+                        end
                     end
                 end
             end
@@ -1688,43 +1944,13 @@ local function MakeProvisionalBoatEdge(fromNode, toNode, mapFrom, mapTo, profile
     }
 end
 
--- If virtuals sit on confirmed different continents and official transit plus
--- land-to-dock still cannot join them, add provisional boat legs between
--- existing sea endpoints that already have coordinates. Never invent docks.
+-- Sea crossings may only use boat / zeppelin pairings already in the
+-- transport pack. Do not invent a complete bipartite graph among docks
+-- that merely have coordinates (that produced "Steamwheedle Port to
+-- Stormwind Harbor", which is not a recorded route). Official pack edges
+-- are already added in FillStaticEdges. Never invent dock coordinates.
 local function AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
-    local seas = SeaEndpointIds(pack)
-    local i, j
-    for i = 1, #virtPlaces do
-        for j = i + 1, #virtPlaces do
-            local a, b = virtPlaces[i], virtPlaces[j]
-            local ca, cb = ContinentOfMap(a.place.mapId), ContinentOfMap(b.place.mapId)
-            if ca and cb and ca ~= cb and not PathExists(graph, a.id, b.id) then
-                local sa, sb, k = {}, {}, nil
-                for k = 1, #seas do
-                    local n = seas[k]
-                    if NodeUsable(n, request, playerFaction, exceptionIds) then
-                        if n.continent == ca then
-                            sa[#sa + 1] = n
-                        elseif n.continent == cb then
-                            sb[#sb + 1] = n
-                        end
-                    end
-                end
-                local p, q
-                for p = 1, #sa do
-                    for q = 1, #sb do
-                        local na, nb = sa[p], sb[q]
-                        local e1 = MakeProvisionalBoatEdge(na, nb, ResolveNodeMapId(na), ResolveNodeMapId(nb), profile)
-                        local e2 = MakeProvisionalBoatEdge(nb, na, ResolveNodeMapId(nb), ResolveNodeMapId(na), profile)
-                        ApplyHostileWeight(e1, nb, playerFaction, profile, request)
-                        ApplyHostileWeight(e2, na, playerFaction, profile, request)
-                        AddEdge(graph, na.id, nb.id, e1)
-                        AddEdge(graph, nb.id, na.id, e2)
-                    end
-                end
-            end
-        end
-    end
+    return
 end
 
 local function DescribeUnreachable(origin, stops)
@@ -2093,6 +2319,13 @@ end
 -- provisional sea if the tour is still disconnected.
 local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already)
     already = already or { feeders = false, direct = false, sea = false }
+    -- New virtuals added after an earlier official/feeder graph exists
+    -- (notably a hearth bind in another zone) still need last-mile
+    -- feeders before we reuse the existing tour. Otherwise TryTour would
+    -- immediately return the old origin path and never connect the bind.
+    if already.feeders and newVirts then
+        AddTransitFeeders(graph, newVirts, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
+    end
     local tour = TryTour(graph, originKey, stopIds, n)
     if tour then
         return tour, already
@@ -2100,12 +2333,6 @@ local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, req
     if not already.feeders then
         AddTransitFeeders(graph, newVirts or virtPlaces, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
         already.feeders = true
-        tour = TryTour(graph, originKey, stopIds, n)
-        if tour then
-            return tour, already
-        end
-    elseif newVirts then
-        AddTransitFeeders(graph, newVirts, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
         tour = TryTour(graph, originKey, stopIds, n)
         if tour then
             return tour, already
