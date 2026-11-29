@@ -89,8 +89,98 @@ local function EnsureDB()
     return WayorderDB
 end
 
+-- Forever taxi-map frames have been observed to report Eastern Kingdoms
+-- nodes under uiMapID 2548 and Kalimdor nodes under 2652, often with x/y
+-- outside C_Map 0-1 or negative. Those IDs have not been pinned with a
+-- live /wayorder dumpids. This table is only an unreliable-frame filter
+-- so those values are not treated as zone-map coordinates for lining,
+-- point selection, or mapIdByZoneName. It is not a product fact and must
+-- not be copied into the static transport pack or zone-name bindings
+-- (do not treat 2548/2652 as Riverglades or any other named zone).
+local UNRELIABLE_TAXI_FRAME_MAP_IDS = {
+    [2548] = true,
+    [2652] = true,
+}
+
+-- Strip a single Forever "place, zone" / "地名，区域" suffix for flight
+-- name matching. Only that common form is removed; apostrophes and other
+-- punctuation (Light's Hope Chapel, Nijel's Point) are left alone. The
+-- suffix is not itself used as a lookup name.
+function Taxi.StripFlightZoneSuffix(name)
+    if type(name) ~= "string" then
+        return nil
+    end
+    local s = name:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then
+        return s
+    end
+    local place, zone = s:match("^(.-)，([^，]+)$")
+    if not place then
+        place, zone = s:match("^(.-), ([^,]+)$")
+    end
+    if place and zone then
+        place = place:gsub("^%s+", ""):gsub("%s+$", "")
+        zone = zone:gsub("^%s+", ""):gsub("%s+$", "")
+        if place ~= "" and zone ~= "" then
+            return place
+        end
+    end
+    return s
+end
+
+function Taxi.IsCompoundPlaceZoneName(name)
+    if type(name) ~= "string" then
+        return false
+    end
+    local trimmed = name:gsub("^%s+", ""):gsub("%s+$", "")
+    local stripped = Taxi.StripFlightZoneSuffix(name)
+    return type(stripped) == "string" and stripped ~= "" and stripped ~= trimmed
+end
+
+-- C_Map zone-map coordinates are in 0-1. Values outside that range, or
+-- negative, are not used as zone-map coordinates for lining or selection.
+function Taxi.IsZoneMapCoordinate(x, y)
+    return type(x) == "number" and type(y) == "number"
+        and x >= 0 and x <= 1 and y >= 0 and y <= 1
+end
+
+function Taxi.IsUnreliableTaxiFrameMapId(mapID)
+    return mapID ~= nil and UNRELIABLE_TAXI_FRAME_MAP_IDS[mapID] == true
+end
+
+-- Keep uiMapID/x/y only when they can be treated as zone-map fields.
+-- Unreliable taxi-map frames and out-of-range coordinates are dropped
+-- rather than used to draw lines or pick points.
+function Taxi.ApplyZoneMapFields(n)
+    if type(n) ~= "table" then
+        return n
+    end
+    local mapID = n.uiMapID
+    local x, y = n.x, n.y
+    local hasCoords = x ~= nil or y ~= nil
+    -- Missing coordinates are not themselves a reason to drop a usable
+    -- zone uiMapID. Drop the frame only when it is an unreliable taxi-map
+    -- id, or when coordinates are present but not in C_Map 0-1.
+    if Taxi.IsUnreliableTaxiFrameMapId(mapID) or (hasCoords and not Taxi.IsZoneMapCoordinate(x, y)) then
+        n.uiMapID = nil
+        n.x = nil
+        n.y = nil
+    end
+    return n
+end
+
 local function RememberMapName(mapID, name)
     if not Readable(mapID) or type(name) ~= "string" or name == "" then
+        return
+    end
+    -- Zone names in mapIdByZoneName may only come from C_Map.GetMapInfo
+    -- (and its children). Flight labels such as "鹰巢山，辛特兰" must not
+    -- be written here. Already-polluted compound keys are ignored at
+    -- read time; correct zone bindings are left in place.
+    if Taxi.IsCompoundPlaceZoneName(name) then
+        return
+    end
+    if Taxi.IsUnreliableTaxiFrameMapId(mapID) then
         return
     end
     local db = EnsureDB()
@@ -121,7 +211,11 @@ function Taxi.NormalizeName(name)
     if type(name) ~= "string" then
         return nil
     end
-    local s = name:gsub("^%s+", ""):gsub("%s+$", "")
+    local s = Taxi.StripFlightZoneSuffix(name)
+    if type(s) ~= "string" then
+        return nil
+    end
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
     if s == "" then
         return nil
     end
@@ -283,6 +377,14 @@ local function NormalizeApiNode(n, queryMapID, fromTaxiMap)
         if not Readable(x) or not Readable(y) then
             x, y = nil, nil
         end
+    end
+    -- GetAllTaxiNodes may report a continent taxi-map frame (observed
+    -- as 2548 / 2652, not live-verified) and x/y outside 0-1. Those
+    -- values are not zone-map coordinates and must not be used to line
+    -- or select points, or to bind zone names.
+    local hasCoords = x ~= nil or y ~= nil
+    if Taxi.IsUnreliableTaxiFrameMapId(mapID) or (hasCoords and not Taxi.IsZoneMapCoordinate(x, y)) then
+        mapID, x, y = nil, nil, nil
     end
     return {
         nodeID = nodeID,
@@ -514,14 +616,12 @@ function Taxi.RememberDiscovered(nodes, opts)
                 end
                 rec.faction = n.faction or rec.faction
                 rec.factionName = n.factionName or rec.factionName
+                Taxi.ApplyZoneMapFields(rec)
                 for k = 1, #keys do
                     db.discoveredTaxi[keys[k]] = rec
                 end
-                -- Only remember a map name when the node itself had a map id.
-                if Readable(rec.uiMapID) then
-                    RememberMapName(rec.uiMapID, rec.name)
-                    RememberMapName(rec.uiMapID, rec.nameCN)
-                end
+                -- Do not write flight names (short or "place, zone") into
+                -- mapIdByZoneName. Zone names come only from C_Map.GetMapInfo.
             elseif n.isUndiscovered == true then
                 local k
                 for k = 1, #keys do
@@ -552,6 +652,7 @@ function Taxi.PersistedDiscoveredNodes()
                 isUndiscovered = false,
                 fromPersistence = true,
             }
+            Taxi.ApplyZoneMapFields(rec)
             Taxi.AttachPackNames(rec)
             out[#out + 1] = rec
         end
