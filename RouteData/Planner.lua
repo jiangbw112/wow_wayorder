@@ -1518,9 +1518,43 @@ local function AddSameMapVirtualWalks(graph, newVirts, allVirts, level)
     end
 end
 
+-- True when src can already reach a node that has an official transit
+-- edge (flight / boat / zeppelin / tram / portal). Same-map walk/ride
+-- and land feeders do not count: standing next to an undiscovered
+-- flight master is not yet "on" the official network.
+local function IsOfficialTransitMode(mode)
+    return mode == "flight" or mode == "boat" or mode == "zeppelin"
+        or mode == "tram" or mode == "portal"
+end
+
+local function ReachesOfficialTransit(graph, src)
+    if not graph or not graph.adj or not graph.adj[src] then
+        return false
+    end
+    local dist = Dijkstra(graph, src)
+    local id, adj, i
+    for id, _ in pairs(dist) do
+        adj = graph.adj[id] or {}
+        for i = 1, #adj do
+            if IsOfficialTransitMode(adj[i].edge and adj[i].edge.mode) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
 -- Phase 2: connect virtuals to same-continent transit nodes that already
 -- have coordinates, so an inland player can reach a flight point or dock.
 -- Cheaper than a direct cross-zone ride to the destination.
+-- Only add feeders from a virtual that is still off the official transit
+-- network. If it can already fly or take a boat/zeppelin/tram/portal,
+-- do not add a 1-zone land shortcut to some other port (e.g. Searing
+-- Gorge already reaches Booty Bay via Thorium Point → Ironforge →
+-- Stormwind, so a land ride to Booty Bay or Powderfuse Port must not
+-- undercut that path just because the Kalimdor side still needs a
+-- last-mile ride). Last-mile feeders on a still-disconnected stretch
+-- remain allowed (e.g. Ratchet → Maraudon when no Desolace flight is known).
 local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
     if not newVirts or #newVirts == 0 then
         return
@@ -1531,20 +1565,25 @@ local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profi
         local virt = newVirts[i]
         local vCont = ContinentOfMap(virt.place.mapId)
         if vCont and HasCoords(virt.place) then
-            local hostile = VirtHostile(virt, allVirts, hostilePair)
-            for ni = 1, #(pack.nodes or {}) do
-                local n = pack.nodes[ni]
-                if IsTransitNode(n) and NodeUsable(n, request, playerFaction, exceptionIds)
-                    and HasCoords(n) and not NodeOnPlaceMap(n, virt.place)
-                    and n.continent == vCont then
-                    local nMap = ResolveNodeMapId(n)
-                    local nPlace = PlaceFromNode(n, nMap)
-                    nPlace.label = n.nameCN or n.name or nPlace.label
-                    local e1 = MakeLandFallbackEdge(virt.place, nPlace, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
-                    local e2 = MakeLandFallbackEdge(nPlace, virt.place, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
-                    ApplyHostileWeight(e1, n, playerFaction, profile, request)
-                    AddEdge(graph, virt.id, n.id, e1)
-                    AddEdge(graph, n.id, virt.id, e2)
+            if ReachesOfficialTransit(graph, virt.id) then
+                -- Already on the official network; last-mile feeders belong
+                -- only on the still-disconnected side.
+            else
+                local hostile = VirtHostile(virt, allVirts, hostilePair)
+                for ni = 1, #(pack.nodes or {}) do
+                    local n = pack.nodes[ni]
+                    if IsTransitNode(n) and NodeUsable(n, request, playerFaction, exceptionIds)
+                        and HasCoords(n) and not NodeOnPlaceMap(n, virt.place)
+                        and n.continent == vCont then
+                        local nMap = ResolveNodeMapId(n)
+                        local nPlace = PlaceFromNode(n, nMap)
+                        nPlace.label = n.nameCN or n.name or nPlace.label
+                        local e1 = MakeLandFallbackEdge(virt.place, nPlace, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
+                        local e2 = MakeLandFallbackEdge(nPlace, virt.place, "same_continent", level, hostile, TRANSIT_FEEDER_ZONES)
+                        ApplyHostileWeight(e1, n, playerFaction, profile, request)
+                        AddEdge(graph, virt.id, n.id, e1)
+                        AddEdge(graph, n.id, virt.id, e2)
+                    end
                 end
             end
         end

@@ -35,6 +35,7 @@ _G.WayorderDB = {}
 local maps = {
     [1427] = { name = "Searing Gorge", parentMapID = 1415, mapID = 1427 },
     [1440] = { name = "Ashenvale", parentMapID = 1414, mapID = 1440 },
+    [1443] = { name = "Desolace", parentMapID = 1414, mapID = 1443 },
     [1415] = { name = "Eastern Kingdoms", parentMapID = nil, mapID = 1415 },
     [1414] = { name = "Kalimdor", parentMapID = nil, mapID = 1414 },
 }
@@ -126,6 +127,8 @@ addon.Planner.SetTestZoneMaps({
     ["灰谷"] = 1440,
     ["Searing Gorge"] = 1427,
     ["灼热峡谷"] = 1427,
+    ["Desolace"] = 1443,
+    ["凄凉之地"] = 1443,
     ["Dustwallow Marsh"] = 1445,
     ["尘泥沼泽"] = 1445,
     ["Theramore Isle"] = 1445,
@@ -139,6 +142,7 @@ addon.Planner.SetTestZoneMaps({
 })
 addon.Planner.SetMapInfo(1427, { mapId = 1427, zone = "Searing Gorge", zoneCN = "灼热峡谷", name = "Searing Gorge", continent = "eastern_kingdoms" })
 addon.Planner.SetMapInfo(1440, { mapId = 1440, zone = "Ashenvale", zoneCN = "灰谷", name = "Ashenvale", continent = "kalimdor" })
+addon.Planner.SetMapInfo(1443, { mapId = 1443, zone = "Desolace", zoneCN = "凄凉之地", name = "Desolace", continent = "kalimdor" })
 
 local function collectModes(result)
     local modes, text = {}, ""
@@ -242,6 +246,123 @@ for i = 1, #(r.legs or {}) do
     end
 end
 check("confirmed discovery does not start by riding to Booty Bay", not firstRideToBooty, allText)
+
+-- EK-only (and EK+Ratchet) Searing Gorge → Maraudon: official EK flights
+-- already reach Booty Bay, so a Kalimdor last-mile land fallback must not
+-- also add a cheaper origin→Booty Bay feeder that crowds out that flight.
+local function startsWithRideToBooty(result)
+    local i
+    for i = 1, #(result.legs or {}) do
+        local leg = result.legs[i]
+        if leg.mode == "flight" then
+            return false
+        end
+        if leg.mode == "ride" or leg.mode == "walk" then
+            local blob = (leg.instruction or "") .. " " .. (leg.to and (leg.to.label or "") or "")
+            if blob:find("藏宝海湾", 1, true) or blob:find("Booty Bay", 1, true) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function firstLegMentions(result, ...)
+    local leg = result.legs and result.legs[1]
+    if not leg then
+        return false
+    end
+    local blob = (leg.instruction or "") .. " " .. (leg.to and (leg.to.label or "") or "")
+    local i
+    for i = 1, select("#", ...) do
+        if blob:find(select(i, ...), 1, true) then
+            return true
+        end
+    end
+    return false
+end
+
+local function persistTaxi(nodes)
+    _G.Enum = { FlightPathState = { Current = 0, Reachable = 1, Unreachable = 2 } }
+    _G.WayorderDB.discoveredTaxi = {}
+    _G.C_TaxiMap.GetAllTaxiNodes = function()
+        return nodes
+    end
+    addon.Taxi.OnTaximapOpened()
+    addon.Taxi.OnTaximapClosed()
+    _G.C_TaxiMap.GetAllTaxiNodes = function()
+        return {}
+    end
+end
+
+local function planToMaraudon()
+    local snap = addon.Taxi.Snapshot(1427, { 1443 })
+    return addon.Planner.Plan({
+        origin = { mapId = 1427, x = 0.50, y = 0.55 },
+        player = {
+            faction = "alliance",
+            level = 40,
+            discoveredTaxiNodes = addon.Taxi.DiscoveredNodeIDs(snap.nodes),
+        },
+        stops = { { id = "user:maraudon", source = "user", label = "玛拉顿", mapId = 1443, x = 0.29, y = 0.62 } },
+        taxi = snap,
+    })
+end
+
+local ekOnlyTaxi = {
+    { name = "瑟银哨塔", position = { x = 0.378, y = 0.306 }, state = Enum.FlightPathState.Current },
+    { name = "铁炉堡", position = { x = 0.556, y = 0.478 }, state = Enum.FlightPathState.Reachable },
+    { name = "暴风城", position = { x = 0.716, y = 0.722 }, state = Enum.FlightPathState.Reachable },
+    { name = "藏宝海湾", position = { x = 0.274, y = 0.770 }, state = Enum.FlightPathState.Reachable },
+    { name = "摩根的岗哨", position = { x = 0.844, y = 0.682 }, state = Enum.FlightPathState.Reachable },
+    { name = "米奈希尔港", position = { x = 0.094, y = 0.596 }, state = Enum.FlightPathState.Reachable },
+}
+
+persistTaxi(ekOnlyTaxi)
+check("EK-only Maraudon persist kept only EK nodes", addon.Taxi.CountPersisted() == 6, tostring(addon.Taxi.CountPersisted()))
+r = planToMaraudon()
+modes, allText = collectModes(r)
+print("  EK-only SG-Maraudon: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " legs=" .. allText)
+check("EK-only SG-Maraudon is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("EK-only SG-Maraudon uses flight", hasMode(modes, "flight"), table.concat(modes, ","))
+check("EK-only SG-Maraudon still crosses the sea", hasMode(modes, "boat") or hasMode(modes, "zeppelin"), table.concat(modes, ","))
+check("EK-only SG-Maraudon first rides to Thorium Point", firstLegMentions(r, "瑟银哨塔", "Thorium Point"), allText)
+check("EK-only SG-Maraudon then flies", modes[2] == "flight", table.concat(modes, ","))
+check("EK-only SG-Maraudon does not start by riding to Booty Bay", not startsWithRideToBooty(r), allText)
+
+local ekPlusRatchet = {}
+local i
+for i = 1, #ekOnlyTaxi do
+    ekPlusRatchet[i] = ekOnlyTaxi[i]
+end
+ekPlusRatchet[#ekPlusRatchet + 1] = { name = "棘齿城", position = { x = 0.630, y = 0.370 }, state = Enum.FlightPathState.Reachable }
+persistTaxi(ekPlusRatchet)
+r = planToMaraudon()
+modes, allText = collectModes(r)
+print("  EK+Ratchet SG-Maraudon: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " legs=" .. allText)
+check("EK+Ratchet SG-Maraudon is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("EK+Ratchet SG-Maraudon uses flight", hasMode(modes, "flight"), table.concat(modes, ","))
+check("EK+Ratchet SG-Maraudon still crosses the sea", hasMode(modes, "boat") or hasMode(modes, "zeppelin"), table.concat(modes, ","))
+check("EK+Ratchet SG-Maraudon first rides to Thorium Point", firstLegMentions(r, "瑟银哨塔", "Thorium Point"), allText)
+check("EK+Ratchet SG-Maraudon then flies", modes[2] == "flight", table.concat(modes, ","))
+check("EK+Ratchet SG-Maraudon does not start by riding to Booty Bay", not startsWithRideToBooty(r), allText)
+
+local ekPlusTheramoreNijel = {}
+for i = 1, #ekOnlyTaxi do
+    ekPlusTheramoreNijel[i] = ekOnlyTaxi[i]
+end
+ekPlusTheramoreNijel[#ekPlusTheramoreNijel + 1] = { name = "塞拉摩", position = { x = 0.674, y = 0.512 }, state = Enum.FlightPathState.Reachable }
+ekPlusTheramoreNijel[#ekPlusTheramoreNijel + 1] = { name = "尼耶尔前哨站", position = { x = 0.646, y = 0.104 }, state = Enum.FlightPathState.Reachable }
+persistTaxi(ekPlusTheramoreNijel)
+r = planToMaraudon()
+modes, allText = collectModes(r)
+print("  EK+Theramore+Nijel SG-Maraudon: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " legs=" .. allText)
+check("EK+Theramore+Nijel SG-Maraudon is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("EK+Theramore+Nijel SG-Maraudon uses flight", hasMode(modes, "flight"), table.concat(modes, ","))
+check("EK+Theramore+Nijel SG-Maraudon still crosses the sea", hasMode(modes, "boat") or hasMode(modes, "zeppelin"), table.concat(modes, ","))
+check("EK+Theramore+Nijel SG-Maraudon first rides to Thorium Point", firstLegMentions(r, "瑟银哨塔", "Thorium Point"), allText)
+check("EK+Theramore+Nijel SG-Maraudon does not start by riding to Booty Bay", not startsWithRideToBooty(r), allText)
+check("EK+Theramore+Nijel SG-Maraudon uses Theramore or Nijel's Point", textHas(allText, "塞拉摩", "Theramore", "尼耶尔前哨站", "Nijel's"), allText)
 
 print("----")
 if failed > 0 then
