@@ -1720,6 +1720,270 @@ check("correct 辛特兰 still 1425", addon.Planner.ResolveZoneMapId("辛特兰"
 check("correct 西瘟疫之地 still 1422", addon.Planner.ResolveZoneMapId("西瘟疫之地") == 1422)
 check("correct 暴风城 still 1453", addon.Planner.ResolveZoneMapId("暴风城") == 1453)
 
+-- ---------------------------------------------------------------------------
+-- Coverage gaps: confirmed planner rules not yet asserted (no invented
+-- docks, sailings, or product uiMapIDs). Item (8) inland-to-dock boat is
+-- already covered by "inland-to-other-shore" and "no discovery rides to
+-- a recorded port"; not rewritten here.
+-- ---------------------------------------------------------------------------
+local function textMentionsStormwind(blob)
+    return mentions(blob, "暴风城") or mentions(blob, "Stormwind")
+end
+
+local function usesHordeFlightName(blob)
+    if not blob then
+        return false
+    end
+    local names = {
+        "奥格瑞玛", "Orgrimmar", "幽暗城", "Undercity",
+        "雷霆崖", "Thunder Bluff", "卡加斯", "Kargath",
+        "格罗姆高", "Grom'gol", "斯通纳德", "Stonard",
+        "落锤镇", "Hammerfall", "塔伦米尔", "Tarren Mill",
+        "烈焰峰", "Flame Crest", "恶齿村", "Revantusk",
+        "十字路口", "Crossroads", "血毒岗哨", "Bloodvenom",
+    }
+    local i
+    for i = 1, #names do
+        if mentions(blob, names[i]) then
+            return true
+        end
+    end
+    return false
+end
+
+-- (1) Chillwind, only Hinterlands, Aerie Peak not opened: ride in, no SW detour.
+-- Player at the already-used 冰风岗 test point 1422 (0.428, 0.85); dest is
+-- the already-used 辛特兰 point 1425 (0.30, 0.50). Pack path is land into
+-- Hinterlands; do not invent a dock or sailing.
+r = addon.Planner.Plan({
+    origin = { mapId = 1422, x = 0.428, y = 0.85 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:hinterlands", source = "user", label = "辛特兰", mapId = 1425, x = 0.30, y = 0.50 } },
+})
+modes, allText = collectModes(r)
+print("  chillwind-hinterlands Aerie closed: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("undiscovered Aerie Peak Chillwind-Hinterlands is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("undiscovered Aerie Peak rides into 辛特兰", hasMode(modes, "ride") and (mentions(allText, "辛特兰") or mentions(allText, "Hinterlands")), allText)
+check("undiscovered Aerie Peak does not fly", not hasMode(modes, "flight"), table.concat(modes, ","))
+check("undiscovered Aerie Peak does not detour via Stormwind", not textMentionsStormwind(allText), allText)
+
+-- (2) Same single Hinterlands stop, Stormwind and related FPs opened, Aerie Peak still closed.
+r = addon.Planner.Plan({
+    origin = { mapId = 1422, x = 0.428, y = 0.85 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:hinterlands", source = "user", label = "辛特兰", mapId = 1425, x = 0.30, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { name = "冰风岗", isUndiscovered = false },
+            { name = "暴风城", isUndiscovered = false },
+            { name = "铁炉堡", isUndiscovered = false },
+            { name = "南海镇", isUndiscovered = false },
+            { name = "鹰巢山", isUndiscovered = true },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  chillwind-hinterlands SW open Aerie closed: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("single Hinterlands stop with SW opened is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("single Hinterlands stop with SW opened still rides in", hasMode(modes, "ride") and (mentions(allText, "辛特兰") or mentions(allText, "Hinterlands")), allText)
+check("single Hinterlands stop does not fly just to transfer", not hasMode(modes, "flight"), table.concat(modes, ","))
+check("single Hinterlands stop does not detour via Stormwind for transfers", not textMentionsStormwind(allText), allText)
+
+-- (3) Control: Hinterlands plus Stormwind as a real stop may go via Stormwind.
+r = addon.Planner.Plan({
+    origin = { mapId = 1422, x = 0.428, y = 0.85 },
+    player = { faction = "alliance", level = 40 },
+    stops = {
+        { id = "user:hinterlands", source = "user", label = "辛特兰", mapId = 1425, x = 0.30, y = 0.50 },
+        { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 },
+    },
+    taxi = {
+        nodes = {
+            { name = "冰风岗", isUndiscovered = false },
+            { name = "暴风城", isUndiscovered = false },
+            { name = "铁炉堡", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  hinterlands+SW stops: status=" .. tostring(r.status) .. " visit=" .. table.concat(r.visitOrder or {}, ",") .. " modes=" .. table.concat(modes, ","))
+local visitHasHinterlands, visitHasSW, vi = false, false, nil
+for vi = 1, #(r.visitOrder or {}) do
+    if r.visitOrder[vi] == "user:hinterlands" then
+        visitHasHinterlands = true
+    end
+    if r.visitOrder[vi] == "user:sw" then
+        visitHasSW = true
+    end
+end
+check("multi-stop including Stormwind is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("multi-stop including Stormwind keeps both stops", visitHasHinterlands and visitHasSW, table.concat(r.visitOrder or {}, ","))
+check("multi-stop including Stormwind may mention 暴风城", textMentionsStormwind(allText) or hasMode(modes, "flight") or hasMode(modes, "ride"), allText)
+
+-- (4) Ground mode follows level: below 40 walk, 40 and up ride.
+-- Same-map Stormwind hop, already used coordinates, no transit needed.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 39 },
+    stops = { { id = "user:cath", source = "user", label = "教堂区", mapId = 1453, x = 0.52, y = 0.55 } },
+})
+modes, allText = collectModes(r)
+print("  same-map level 39: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("level 39 same-map is ok", r.ok == true and r.status == "ok", tostring(r.status))
+check("level 39 same-map uses walk not ride", hasMode(modes, "walk") and not hasMode(modes, "ride"), table.concat(modes, ","))
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:cath", source = "user", label = "教堂区", mapId = 1453, x = 0.52, y = 0.55 } },
+})
+modes, allText = collectModes(r)
+print("  same-map level 40: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("level 40 same-map is ok", r.ok == true and r.status == "ok", tostring(r.status))
+check("level 40 same-map uses ride not walk", hasMode(modes, "ride") and not hasMode(modes, "walk"), table.concat(modes, ","))
+
+-- (5) Profile alternatives differ on a typical cross-sea route; avoid_hostile
+-- does not board enemy-faction flight points. Route uses already-verified
+-- Searing Gorge → Astranaar points and recorded pack flights/boats.
+local sgAstReq = {
+    origin = { mapId = 1427, x = 0.50, y = 0.55 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:ast", source = "user", label = "阿斯特兰纳", mapId = 1440, x = 0.344, y = 0.480 } },
+    taxi = {
+        nodes = {
+            { name = "瑟银哨塔", isUndiscovered = false },
+            { name = "铁炉堡", isUndiscovered = false },
+            { name = "暴风城", isUndiscovered = false },
+            { name = "米奈希尔港", isUndiscovered = false },
+            { name = "奥伯丁", isUndiscovered = false },
+            { name = "阿斯特兰纳", isUndiscovered = false },
+            { name = "藏宝海湾", isUndiscovered = false },
+            { name = "棘齿城", isUndiscovered = false },
+        },
+    },
+}
+local rFast = addon.Planner.Plan(sgAstReq, "fastest")
+local rFewer = addon.Planner.Plan(sgAstReq, "fewer_transfers")
+local rAvoid = addon.Planner.Plan(sgAstReq, "avoid_hostile")
+local modesFast, textFast = collectModes(rFast)
+local modesFewer, textFewer = collectModes(rFewer)
+local modesAvoid, textAvoid = collectModes(rAvoid)
+print("  SG-Astranaar fastest: " .. table.concat(modesFast, ",") .. " " .. textFast)
+print("  SG-Astranaar fewer_transfers: " .. table.concat(modesFewer, ",") .. " " .. textFewer)
+print("  SG-Astranaar avoid_hostile: " .. table.concat(modesAvoid, ",") .. " " .. textAvoid)
+check("profile fastest SG-Astranaar is ok and crosses the sea", rFast.ok and hasMode(modesFast, "flight") and hasMode(modesFast, "boat"), table.concat(modesFast, ","))
+check("profile fewer_transfers SG-Astranaar is ok and crosses the sea", rFewer.ok and hasMode(modesFewer, "flight") and hasMode(modesFewer, "boat"), table.concat(modesFewer, ","))
+check("profile avoid_hostile SG-Astranaar is ok and crosses the sea", rAvoid.ok and hasMode(modesAvoid, "flight") and hasMode(modesAvoid, "boat"), table.concat(modesAvoid, ","))
+check("fastest and fewer_transfers differ on this cross-zone route", table.concat(modesFast, ",") ~= table.concat(modesFewer, ",") or textFast ~= textFewer, "fast=" .. table.concat(modesFast, ",") .. " fewer=" .. table.concat(modesFewer, ","))
+check("avoid_hostile does not use Horde flight points", not usesHordeFlightName(textAvoid), textAvoid)
+
+-- avoid_hostile also must not board an enemy capital FP when one is in the snapshot.
+-- Reuses the existing Horde Elwynn→Darkshire / Stormwind-open setup.
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.64 },
+    player = { faction = "horde", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+    taxi = {
+        nodes = {
+            { name = "Stormwind", isUndiscovered = false },
+            { name = "Darkshire", isUndiscovered = false },
+        },
+    },
+}, "avoid_hostile")
+modes, allText = collectModes(r)
+print("  avoid_hostile horde Elwynn-Darkshire: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("avoid_hostile horde Elwynn-Darkshire is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("avoid_hostile horde does not fly the Alliance Stormwind FP", not hasMode(modes, "flight"), table.concat(modes, ","))
+
+local sgAstBundle = addon.Planner.PlanBundle(sgAstReq)
+local altProfiles, ai = {}, nil
+for ai = 1, #(sgAstBundle.alternatives or {}) do
+    altProfiles[sgAstBundle.alternatives[ai].profile] = true
+end
+print("  SG-Astranaar bundle alts=" .. tostring(sgAstBundle.alternatives and #sgAstBundle.alternatives))
+check("bundle on this route keeps more than one distinct profile", sgAstBundle.alternatives and #sgAstBundle.alternatives >= 2, tostring(sgAstBundle.alternatives and #sgAstBundle.alternatives))
+check("bundle includes fastest", altProfiles.fastest == true)
+check("bundle includes fewer_transfers", altProfiles.fewer_transfers == true)
+
+-- (6) Player not already in Ironforge or Stormwind: IF↔SW should use the Deeprun Tram.
+-- No taxi snapshot, so flight cannot hide the recorded tram. Coordinates already
+-- used by the approach-IF and inland-Elwynn cases.
+r = addon.Planner.Plan({
+    origin = { mapId = 1426, x = 0.47, y = 0.52 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+modes, allText = collectModes(r)
+print("  Dun Morogh to SW no fp: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("Dun Morogh to Stormwind is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("Dun Morogh to Stormwind uses the Deeprun Tram", hasMode(modes, "tram") and mentions(allText, "矿道地铁"), allText)
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.64 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:if", source = "user", label = "铁炉堡", mapId = 1455, x = 0.48, y = 0.50 } },
+})
+modes, allText = collectModes(r)
+print("  Elwynn to IF no fp: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("Elwynn to Ironforge is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("Elwynn to Ironforge uses the Deeprun Tram", hasMode(modes, "tram") and mentions(allText, "矿道地铁"), allText)
+
+-- (7) Apostrophe flight names in a named snapshot must open the pack node.
+-- Names and coordinates are from the transport pack; 1423 is a test-only
+-- C_Map-style binding like 1422, not written into product data.
+addon.Planner.SetTestZoneMaps({
+    ["Eastern Plaguelands"] = 1423,
+    ["东瘟疫之地"] = 1423,
+})
+r = addon.Planner.Plan({
+    origin = { mapId = 1422, x = 0.428, y = 0.85 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:epl", source = "user", label = "圣光之愿", mapId = 1423, x = 0.717, y = 0.496 } },
+    taxi = {
+        nodes = {
+            { name = "Chillwind Camp", isUndiscovered = false },
+            { name = "Light's Hope Chapel", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  Light's Hope Chapel apostrophe: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("Light's Hope Chapel apostrophe route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("Light's Hope Chapel apostrophe is treated as opened", hasMode(modes, "flight") and (mentions(allText, "圣光之愿礼拜堂") or mentions(allText, "Light's Hope")), allText)
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1445, x = 0.674, y = 0.512 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:des", source = "user", label = "尼耶尔前哨站", mapId = 1443, x = 0.646, y = 0.104 } },
+    taxi = {
+        nodes = {
+            { name = "Theramore", isUndiscovered = false },
+            { name = "Nijel's Point", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  Nijel's Point apostrophe: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("Nijel's Point apostrophe route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("Nijel's Point apostrophe is treated as opened", hasMode(modes, "flight") and (mentions(allText, "尼耶尔前哨站") or mentions(allText, "Nijel's Point")), allText)
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darn", source = "user", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { name = "Stormwind", isUndiscovered = false },
+            { name = "Auberdine", isUndiscovered = false },
+            { name = "Rut'theran Village", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  Rut'theran Village apostrophe: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("Rut'theran Village apostrophe route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("Rut'theran Village apostrophe is treated as opened", hasMode(modes, "flight") and (mentions(allText, "鲁瑟兰村") or mentions(allText, "Rut'theran")), allText)
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)
