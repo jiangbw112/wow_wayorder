@@ -21,6 +21,7 @@ local confirmButton
 local addPinButton
 local addHereButton
 local clearButton
+local reportButton
 local altHeader
 local altButtons = {}
 local detourHeader
@@ -119,25 +120,31 @@ local function EnsurePanel()
 
     scroll = CreateFrame("ScrollFrame", "WayorderPanelScroll", panel, "UIPanelScrollFrameTemplate")
     scroll:SetPoint("TOPLEFT", 12, -92)
-    scroll:SetPoint("BOTTOMRIGHT", -36, 168)
+    scroll:SetPoint("BOTTOMRIGHT", -36, 192)
     scrollChild = CreateFrame("Frame", "WayorderPanelScrollChild", scroll)
     scrollChild:SetWidth(PANEL_WIDTH - 48)
     scrollChild:SetHeight(1)
     scroll:SetScrollChild(scrollChild)
 
     countLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    countLabel:SetPoint("BOTTOMLEFT", 16, 146)
+    countLabel:SetPoint("BOTTOMLEFT", 16, 170)
     countLabel:SetPoint("RIGHT", -16, 0)
     countLabel:SetJustifyH("LEFT")
 
     messageLabel = panel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    messageLabel:SetPoint("BOTTOMLEFT", 16, 110)
+    messageLabel:SetPoint("BOTTOMLEFT", 16, 134)
     messageLabel:SetPoint("RIGHT", -16, 0)
     messageLabel:SetJustifyH("LEFT")
     messageLabel:SetTextColor(0.95, 0.80, 0.35)
     if messageLabel.SetWordWrap then
         messageLabel:SetWordWrap(true)
     end
+
+    reportButton = UI.Draw.NewButton(panel, L.UI_REPORT, PANEL_WIDTH - 32, 22, function()
+        UI.OpenRouteReport()
+    end)
+    reportButton:SetPoint("BOTTOMLEFT", 16, 106)
+    reportButton:SetPoint("BOTTOMRIGHT", -16, 106)
 
     planButton = UI.Draw.NewButton(panel, L.UI_PLAN, 110, 24, function()
         UI.PlanRoute()

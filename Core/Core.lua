@@ -484,6 +484,10 @@ local function OnSlash(msg)
         addon.SetEnabled(not enabled)
     elseif cmd == "ui" then
         addon.UI.Toggle()
+    elseif cmd == "report" then
+        if addon.UI.OpenRouteReport then
+            addon.UI.OpenRouteReport()
+        end
     elseif cmd == "status" then
         PrintStatus()
     else
