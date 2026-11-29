@@ -49,8 +49,70 @@ local mapInfoOverride = {}
 local zoneToMapId = {}
 local discoveredNameOverride = nil -- set of node ids for tests
 
+-- Observed on the open taxi map; not pinned with live dumpids. Used only
+-- to ignore already-polluted mapIdByZoneName entries that stored these
+-- unreliable frames. Not a product fact: do not treat them as Riverglades
+-- or any other named zone, and do not write them into the transport pack
+-- or test zone bindings as Forever facts.
+local UNRELIABLE_TAXI_FRAME_MAP_IDS = {
+    [2548] = true,
+    [2652] = true,
+}
+
+-- Same "place, zone" / "地名，区域" rule as Taxi.StripFlightZoneSuffix.
+-- Planner tests load this file without Taxi.lua, so the helper is local.
+local function StripFlightZoneSuffix(name)
+    if type(name) ~= "string" then
+        return nil
+    end
+    local s = name:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then
+        return s
+    end
+    local place, zone = s:match("^(.-)，([^，]+)$")
+    if not place then
+        place, zone = s:match("^(.-), ([^,]+)$")
+    end
+    if place and zone then
+        place = place:gsub("^%s+", ""):gsub("%s+$", "")
+        zone = zone:gsub("^%s+", ""):gsub("%s+$", "")
+        if place ~= "" and zone ~= "" then
+            return place
+        end
+    end
+    return s
+end
+
+local function IsCompoundPlaceZoneName(name)
+    if type(name) ~= "string" then
+        return false
+    end
+    local trimmed = name:gsub("^%s+", ""):gsub("%s+$", "")
+    local stripped = StripFlightZoneSuffix(name)
+    return type(stripped) == "string" and stripped ~= "" and stripped ~= trimmed
+end
+
+local function FlightNameKey(name)
+    local s = StripFlightZoneSuffix(name)
+    if type(s) ~= "string" then
+        return nil
+    end
+    s = s:gsub("^%s+", ""):gsub("%s+$", "")
+    if s == "" then
+        return nil
+    end
+    return string.lower(s)
+end
+
+local function IsUnreliableTaxiFrameMapId(mapId)
+    return mapId ~= nil and UNRELIABLE_TAXI_FRAME_MAP_IDS[mapId] == true
+end
+
 local function IndexMapName(mapId, name)
     if mapId == nil or type(name) ~= "string" or name == "" then
+        return
+    end
+    if IsCompoundPlaceZoneName(name) or IsUnreliableTaxiFrameMapId(mapId) then
         return
     end
     zoneToMapId[string.lower(name)] = mapId
@@ -81,13 +143,18 @@ function Planner.ResolveZoneMapId(name)
     if type(name) ~= "string" or name == "" then
         return nil
     end
+    -- Compound flight labels are not zone names. Ignore already-polluted
+    -- keys; do not invent a binding and do not clear correct zone names.
+    if IsCompoundPlaceZoneName(name) then
+        return nil
+    end
     local key = string.lower(name)
     if zoneToMapId[key] then
         return zoneToMapId[key]
     end
     if WayorderDB and type(WayorderDB.mapIdByZoneName) == "table" then
         local id = WayorderDB.mapIdByZoneName[key] or WayorderDB.mapIdByZoneName[name]
-        if id then
+        if id and not IsUnreliableTaxiFrameMapId(id) then
             return id
         end
     end
@@ -568,7 +635,12 @@ local function BuildDiscovery(request, byId)
         if not name or not status then
             return
         end
-        local key = lower(name)
+        -- Match pack name / nameCN after stripping a "place, zone" suffix
+        -- so "冰风岗，西瘟疫之地" confirms 冰风岗 / Chillwind Camp.
+        local key = FlightNameKey(name)
+        if not key then
+            return
+        end
         if status == "yes" then
             byName[key] = "yes"
         elseif byName[key] ~= "yes" then
@@ -599,8 +671,8 @@ local function BuildDiscovery(request, byId)
         if not node then
             return "no"
         end
-        local a = byName[lower(node.name)]
-        local b = byName[lower(node.nameCN)]
+        local a = byName[FlightNameKey(node.name)]
+        local b = byName[FlightNameKey(node.nameCN)]
         if a == "yes" or b == "yes" then
             return "yes"
         end
@@ -2037,7 +2109,11 @@ local function ImportPersistedMapNames()
     if WayorderDB and type(WayorderDB.mapIdByZoneName) == "table" then
         local name, id
         for name, id in pairs(WayorderDB.mapIdByZoneName) do
-            IndexMapName(id, name)
+            -- Ignore polluted "place, zone" keys and unverified taxi-map
+            -- frames; leave correct zone bindings (e.g. 辛特兰=1425) intact.
+            if not IsCompoundPlaceZoneName(name) and not IsUnreliableTaxiFrameMapId(id) then
+                IndexMapName(id, name)
+            end
         end
     end
 end
@@ -2150,8 +2226,14 @@ local function EvaluateHearth(request, byId, byZone)
         end
         if request._taxiSnapshot and request._taxiSnapshot.nodes then
             for i = 1, #request._taxiSnapshot.nodes do
-                local mid = request._taxiSnapshot.nodes[i].uiMapID or request._taxiSnapshot.nodes[i].mapId
-                if mid then
+                local n = request._taxiSnapshot.nodes[i]
+                local mid = n.uiMapID or n.mapId
+                -- Do not use unreliable taxi-map frames or non-zone-map
+                -- coordinates as zone candidates for lining or selection.
+                local x, y = n.x, n.y
+                local zoneCoord = type(x) == "number" and type(y) == "number"
+                    and x >= 0 and x <= 1 and y >= 0 and y <= 1
+                if mid and not IsUnreliableTaxiFrameMapId(mid) and (x == nil or zoneCoord) then
                     candidates[#candidates + 1] = mid
                 end
             end

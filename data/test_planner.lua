@@ -133,6 +133,10 @@ addon.Planner.SetTestZoneMaps({
     ["洛克莫丹"] = 1432,
     ["Swamp of Sorrows"] = 1435,
     ["悲伤沼泽"] = 1435,
+    ["The Hinterlands"] = 1425,
+    ["辛特兰"] = 1425,
+    ["Western Plaguelands"] = 1422,
+    ["西瘟疫之地"] = 1422,
 })
 
 -- 1. empty
@@ -1483,6 +1487,49 @@ modes, allText = collectModes(r)
 print("  named snapshot SW-Darkshire: modes=" .. table.concat(modes, ",") .. " " .. allText)
 check("named snapshot SW-Darkshire uses flight", r.ok and hasMode(modes, "flight"), table.concat(modes, ","))
 check("named snapshot official legs have mapId", not officialLegsMissingMapId(r), allText)
+
+-- Compound taxi names confirm pack flight points. Player at Chillwind Camp,
+-- destination in the Hinterlands, Aerie Peak opened under a compound name:
+-- fly to Aerie Peak, do not detour via Stormwind. This does not change the
+-- undiscovered "ride from Chillwind into 1425" path.
+local function mentions(text, needle)
+    return type(text) == "string" and text:find(needle, 1, true) ~= nil
+end
+r = addon.Planner.Plan({
+    origin = { mapId = 1422, x = 0.428, y = 0.85 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:hinterlands", source = "user", label = "辛特兰", mapId = 1425, x = 0.30, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { name = "冰风岗，西瘟疫之地", isUndiscovered = false },
+            { name = "鹰巢山，辛特兰", isUndiscovered = false },
+            { name = "暴风城，艾尔文森林", isUndiscovered = false },
+            { name = "铁炉堡，丹莫罗", isUndiscovered = false },
+            { name = "Chillwind Camp, Western Plaguelands", isUndiscovered = false },
+            { name = "Aerie Peak, The Hinterlands", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  chillwind-hinterlands compound: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("compound-name Chillwind to Hinterlands is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("compound-name route flies to Aerie Peak", hasMode(modes, "flight") and (mentions(allText, "鹰巢山") or mentions(allText, "Aerie Peak")), allText)
+check("compound-name route does not detour via Stormwind", not mentions(allText, "暴风城") and not mentions(allText, "Stormwind"), allText)
+
+-- Polluted compound keys are ignored; correct zone names still resolve.
+_G.WayorderDB = _G.WayorderDB or {}
+WayorderDB.mapIdByZoneName = {
+    ["辛特兰"] = 1425,
+    ["西瘟疫之地"] = 1422,
+    ["暴风城"] = 1453,
+    ["鹰巢山，辛特兰"] = 2548,
+    ["aerie peak, the hinterlands"] = 2548,
+}
+check("polluted compound key is not resolved as 2548", addon.Planner.ResolveZoneMapId("鹰巢山，辛特兰") ~= 2548)
+check("polluted compound key does not bind a zone", addon.Planner.ResolveZoneMapId("鹰巢山，辛特兰") == nil)
+check("correct 辛特兰 still 1425", addon.Planner.ResolveZoneMapId("辛特兰") == 1425)
+check("correct 西瘟疫之地 still 1422", addon.Planner.ResolveZoneMapId("西瘟疫之地") == 1422)
+check("correct 暴风城 still 1453", addon.Planner.ResolveZoneMapId("暴风城") == 1453)
 
 print("----")
 if failed > 0 then
