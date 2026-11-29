@@ -66,6 +66,10 @@ function RouteData.SetAllowApproximate(value)
     allowApproximate = not not value
 end
 
+function RouteData.GetAllowApproximate()
+    return allowApproximate
+end
+
 function RouteData.NeedsApproximateConfirmation(stopCount)
     stopCount = stopCount or addon.Destinations.Count()
     return stopCount >= 9 and stopCount <= addon.HARD_STOP_LIMIT and not allowApproximate

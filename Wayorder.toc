@@ -29,6 +29,7 @@ RouteData\BindLocations.lua
 RouteData\Planner.lua
 UI\DisplayData.lua
 UI\Draw.lua
+UI\Report.lua
 UI\WorldMap.lua
 UI\Minimap.lua
 UI\HintBar.lua
