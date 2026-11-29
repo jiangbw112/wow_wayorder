@@ -117,6 +117,22 @@ addon.Planner.SetTestZoneMaps({
     ["赤脊山"] = 1433,
     ["Ashenvale"] = 1440,
     ["灰谷"] = 1440,
+    ["Searing Gorge"] = 1427,
+    ["灼热峡谷"] = 1427,
+    ["Desolace"] = 1443,
+    ["凄凉之地"] = 1443,
+    ["Dustwallow Marsh"] = 1445,
+    ["尘泥沼泽"] = 1445,
+    ["Theramore Isle"] = 1445,
+    ["塞拉摩"] = 1445,
+    ["Badlands"] = 1418,
+    ["荒芜之地"] = 1418,
+    ["Burning Steppes"] = 1428,
+    ["燃烧平原"] = 1428,
+    ["Loch Modan"] = 1432,
+    ["洛克莫丹"] = 1432,
+    ["Swamp of Sorrows"] = 1435,
+    ["悲伤沼泽"] = 1435,
 })
 
 -- 1. empty
@@ -1335,6 +1351,138 @@ local approachLegs = {
 }
 addon.Planner.ClarifyLocalTransitInstructions(approachLegs)
 check("synthetic approach IF keeps 骑乘前往铁炉堡", approachLegs[1].instruction == "骑乘前往铁炉堡", approachLegs[1].instruction)
+
+-- ---------------------------------------------------------------------------
+-- Algorithm review regressions (do not invent sailings or dock coordinates)
+-- ---------------------------------------------------------------------------
+local function officialLegsMissingMapId(result)
+    local i
+    for i = 1, #(result.legs or {}) do
+        local leg = result.legs[i]
+        if leg.mode == "flight" or leg.mode == "boat" or leg.mode == "zeppelin"
+            or leg.mode == "tram" or leg.mode == "portal" then
+            if not (leg.from and leg.from.mapId and leg.to and leg.to.mapId) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function textHasFakeSteamwheedleToSW(blob)
+    if not blob then
+        return false
+    end
+    if blob:find("在热砂港乘船前往暴风城港口", 1, true) then
+        return true
+    end
+    if blob:find("Steamwheedle", 1, true) and blob:find("Stormwind Harbor", 1, true) and blob:find("乘船", 1, true) then
+        return true
+    end
+    return false
+end
+
+-- 1. No invented Steamwheedle → Stormwind Harbor sailing; ready hearth wins.
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+modes, allText = collectModes(r)
+print("  tanaris-sw no disc: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("tanaris-sw no disc is ok or infeasible, never fake boat", r.status == "ok" or r.status == "infeasible", tostring(r.status))
+check("tanaris-sw no disc does not invent Steamwheedle-SW Harbor boat", not textHasFakeSteamwheedleToSW(allText), allText)
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = {
+        faction = "alliance",
+        level = 40,
+        bindLocation = "Lion's Pride Inn",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+modes, allText = collectModes(r)
+print("  tanaris-sw Lion's Pride: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("tanaris-sw ready Goldshire hearth is ok", r.ok == true and r.status == "ok", tostring(r.status))
+check("tanaris-sw ready Goldshire hearth uses hearth", hasMode(modes, "hearth"), table.concat(modes, ","))
+check("tanaris-sw ready Goldshire hearth does not invent a boat", not textHasFakeSteamwheedleToSW(allText), allText)
+check("tanaris-sw hearth estSeconds stays nil", (function()
+    local i
+    for i = 1, #(r.legs or {}) do
+        if r.legs[i].mode == "hearth" and r.legs[i].estSeconds ~= nil then
+            return false
+        end
+    end
+    return true
+end)())
+
+-- 2. Horde from Badlands should take the neutral Booty Bay–Ratchet boat.
+local hordeBBTaxi = {
+    nodes = {
+        { name = "卡加斯", isUndiscovered = false },
+        { name = "格罗姆高", isUndiscovered = false },
+        { name = "藏宝海湾", isUndiscovered = false },
+        { name = "奥格瑞玛", isUndiscovered = false },
+        { name = "棘齿城", isUndiscovered = false },
+    },
+}
+r = addon.Planner.Plan({
+    origin = { mapId = 1418, x = 0.20, y = 0.50 },
+    player = { faction = "horde", level = 40 },
+    stops = { { id = "user:ratchet", source = "user", label = "棘齿城", mapId = 1413, x = 0.63, y = 0.372 } },
+    taxi = hordeBBTaxi,
+})
+modes, allText = collectModes(r)
+print("  horde Badlands-Ratchet: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("horde Badlands-Ratchet is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("horde Badlands-Ratchet uses the Booty Bay boat", hasMode(modes, "boat") and (allText:find("藏宝海湾", 1, true) or allText:find("Booty Bay", 1, true)) and (allText:find("棘齿城", 1, true) or allText:find("Ratchet", 1, true)), allText)
+check("horde Badlands-Ratchet does not detour via Orgrimmar zeppelin then ride", not (hasMode(modes, "zeppelin") and allText:find("奥格瑞玛", 1, true) and allText:find("骑乘前往棘齿城", 1, true)), allText)
+
+-- 3. Official transit legs must carry mapId.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darn", source = "user", label = "达纳苏斯", mapId = 1457, x = 0.40, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { name = "暴风城", isUndiscovered = false },
+            { name = "鲁瑟兰村", isUndiscovered = false },
+            { name = "奥伯丁", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  SW-Darn mapIds: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("SW-Darnassus official legs have mapId", r.ok and not officialLegsMissingMapId(r), allText)
+
+-- 6. Numeric IDs without a named snapshot do not open pack flight points.
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40, discoveredTaxiNodes = { 2, 4, 5, 6, 99 } },
+    stops = { { id = "user:ds", source = "user", label = "夜色镇", mapId = 1431, x = 0.77, y = 0.44 } },
+})
+modes, allText = collectModes(r)
+print("  IDs-only SW-Darkshire: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("IDs only, no named snapshot, is not a flight route", not hasMode(modes, "flight"), table.concat(modes, ","))
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:ds", source = "user", label = "夜色镇", mapId = 1431, x = 0.77, y = 0.44 } },
+    taxi = {
+        nodes = {
+            { name = "暴风城", isUndiscovered = false },
+            { name = "夜色镇", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  named snapshot SW-Darkshire: modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("named snapshot SW-Darkshire uses flight", r.ok and hasMode(modes, "flight"), table.concat(modes, ","))
+check("named snapshot official legs have mapId", not officialLegsMissingMapId(r), allText)
 
 print("----")
 if failed > 0 then
