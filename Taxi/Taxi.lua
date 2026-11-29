@@ -1,18 +1,31 @@
 -- Wayorder: read-only flight master / taxi node snapshot for the route adapter.
 -- Never starts a flight. This file must stay free of travel-execution APIs.
 --
--- Confirmed opened flight points are persisted in WayorderDB.discoveredTaxi
--- only when the player opens the flight master's taxi map. Each later
--- TAXIMAP_OPENED refreshes that local record once from GetAllTaxiNodes
--- Current / Reachable. Planning reads the saved record. Changing zones, or a
--- later snapshot that lacks discovery flags, must not turn a confirmed flight
--- point back into "unknown", and must not mark unknown nodes as opened.
+-- Confirmed opened flight points are persisted only when the player opens
+-- the flight master's taxi map, and only for GetAllTaxiNodes entries whose
+-- state is Current or Reachable (enum or those string forms). A bare
+-- isUndiscovered=false is not enough: Forever has not live-verified that
+-- flag, and it may appear on nodes that are only visible, not learned.
+-- Missing, Unreachable, or conflicting state stays unknown and is not
+-- written as opened. Unknown still equals unopened.
+--
+-- WayorderDB is account-wide (TOC SavedVariables). Opened-flight records
+-- are stored per character in WayorderDB.discoveredTaxiByCharacter; the
+-- older account-level WayorderDB.discoveredTaxi is preserved as
+-- discoveredTaxiLegacy and is not used for planning once a character key
+-- is known. Changing zones, or a later snapshot that lacks discovery
+-- flags, must not turn a confirmed flight point back into "unknown", and
+-- must not mark unknown nodes as opened. Unreachable does not by itself
+-- wipe a confirmed record (it may simply be a node on the open map that
+-- this character has not learned).
 --
 -- Forever has not live-verified every C_TaxiMap field: GetTaxiNodesForMap may
 -- omit isUndiscovered, and GetAllTaxiNodes usually exposes `state` instead.
--- Unknown still equals unopened. The static transport pack has no numeric
--- nodeIDs, so records are also keyed and matched by name, with conservative
--- zh/en fill-in from the pack's own name / nameCN pairs only.
+-- The static transport pack has no numeric nodeIDs, so records are also
+-- keyed and matched by name, with conservative zh/en fill-in from the
+-- pack's own name / nameCN pairs only. Duplicate objects for the same
+-- flight (split zh/en or leftover compound-name keys) are merged on
+-- read and later writes; old keys are kept and pointed at the same record.
 local addonName, addon = ...
 local Taxi = {}
 addon.Taxi = Taxi
@@ -87,6 +100,91 @@ local function EnsureDB()
         WayorderDB.mapIdByZoneName = {}
     end
     return WayorderDB
+end
+
+-- Test hook so offline tests can select a character bucket without
+-- inventing a client API. nil or "" means "no character key" (use the
+-- account-level discoveredTaxi table, as existing tests do).
+local testStorageKeySet = false
+local testStorageKey = nil
+
+function Taxi.SetTestStorageKey(key)
+    testStorageKeySet = true
+    testStorageKey = key
+end
+
+function Taxi.ClearTestStorageKey()
+    testStorageKeySet = false
+    testStorageKey = nil
+end
+
+-- Runtime key is UnitName("player") plus GetRealmName() when that API
+-- exists and returns a non-empty string. Those are the same style of
+-- client APIs already used for faction / level / class. No character
+-- name is written into route reports.
+function Taxi.CharacterStorageKey()
+    if testStorageKeySet then
+        if type(testStorageKey) == "string" then
+            local s = testStorageKey:gsub("^%s+", ""):gsub("%s+$", "")
+            if s ~= "" then
+                return s
+            end
+        end
+        return nil
+    end
+    if not UnitName then
+        return nil
+    end
+    local name = UnitName("player")
+    if type(name) ~= "string" then
+        return nil
+    end
+    name = name:gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then
+        return nil
+    end
+    local realm
+    if GetRealmName then
+        realm = GetRealmName()
+    end
+    if type(realm) == "string" then
+        realm = realm:gsub("^%s+", ""):gsub("%s+$", "")
+        if realm ~= "" then
+            return name .. "-" .. realm
+        end
+    end
+    return name
+end
+
+-- Active opened-flight table. With no character key (tests, or before
+-- the player unit exists), this is WayorderDB.discoveredTaxi. In the
+-- game, once a character key is known, writes and planning reads go to
+-- a per-character bucket. The pre-migration account-level table is
+-- kept as discoveredTaxiLegacy and is not imported: it may mix
+-- characters, factions, and nodes that were only visible on the map.
+local function ActiveDiscoveredTaxi(db)
+    db = db or EnsureDB()
+    local key = Taxi.CharacterStorageKey()
+    if not key then
+        if type(db.discoveredTaxi) ~= "table" then
+            db.discoveredTaxi = {}
+        end
+        return db.discoveredTaxi
+    end
+    if type(db.discoveredTaxiByCharacter) ~= "table" then
+        db.discoveredTaxiByCharacter = {}
+    end
+    if db.discoveredTaxiLegacy == nil and type(db.discoveredTaxi) == "table" then
+        db.discoveredTaxiLegacy = db.discoveredTaxi
+    end
+    if type(db.discoveredTaxiByCharacter[key]) ~= "table" then
+        db.discoveredTaxiByCharacter[key] = {}
+    end
+    return db.discoveredTaxiByCharacter[key]
+end
+
+function Taxi.ActiveDiscoveredTaxi()
+    return ActiveDiscoveredTaxi()
 end
 
 -- Forever taxi-map frames have been observed to report Eastern Kingdoms
@@ -323,13 +421,215 @@ local function RecordKeys(n)
     return keys
 end
 
+-- Identity tokens used to recognize one flight across nodeID, short names,
+-- leftover compound-name keys, and pack zh/en pairs. Empty tokens skipped.
+local function FlightIdentityKeys(n, storeKey)
+    local keys, seen = {}, {}
+    local function add(key)
+        if type(key) == "string" and key ~= "" and key ~= "n:" and key ~= "id:" and not seen[key] then
+            seen[key] = true
+            keys[#keys + 1] = key
+        end
+    end
+    if n and n.nodeID ~= nil then
+        add("id:" .. tostring(n.nodeID))
+    end
+    local labels = {}
+    if n then
+        labels[#labels + 1] = n.name
+        labels[#labels + 1] = n.nameCN
+    end
+    if storeKey ~= nil then
+        if type(storeKey) == "number" then
+            add("id:" .. tostring(storeKey))
+        elseif type(storeKey) == "string" then
+            local raw = storeKey
+            if raw:sub(1, 2) == "n:" then
+                raw = raw:sub(3)
+            end
+            labels[#labels + 1] = raw
+        end
+    end
+    local i
+    for i = 1, #labels do
+        local norm = Taxi.NormalizeName(labels[i])
+        if norm then
+            add("n:" .. norm)
+            local pack = Taxi.LookupPackFlightNames(labels[i])
+            if pack then
+                local pn = Taxi.NormalizeName(pack.name)
+                local pcn = Taxi.NormalizeName(pack.nameCN)
+                if pn then
+                    add("n:" .. pn)
+                end
+                if pcn then
+                    add("n:" .. pcn)
+                end
+            end
+        end
+    end
+    return keys
+end
+
+local function MergeRecordFields(dst, src)
+    if type(dst) ~= "table" or type(src) ~= "table" or dst == src then
+        return dst
+    end
+    dst.nodeID = dst.nodeID or src.nodeID
+    dst.name = dst.name or src.name
+    dst.nameCN = dst.nameCN or src.nameCN
+    if dst.uiMapID == nil and Readable(src.uiMapID) then
+        dst.uiMapID = src.uiMapID
+    end
+    if dst.x == nil and src.x ~= nil then
+        dst.x = src.x
+        dst.y = src.y
+    end
+    dst.faction = dst.faction or src.faction
+    dst.factionName = dst.factionName or src.factionName
+    Taxi.ApplyZoneMapFields(dst)
+    Taxi.AttachPackNames(dst)
+    return dst
+end
+
+-- Point every still-recognizable key at one record for the same flight.
+-- Old keys are kept. This is not a destructive wipe.
+local function UnifyPersistedStore(store)
+    if type(store) ~= "table" then
+        return
+    end
+    local parent = {}
+    local function find(rec)
+        local guard = 0
+        while parent[rec] and parent[rec] ~= rec and guard < 32 do
+            guard = guard + 1
+            rec = parent[rec]
+        end
+        return rec
+    end
+    local function union(a, b)
+        if type(a) ~= "table" or type(b) ~= "table" then
+            return
+        end
+        a, b = find(a), find(b)
+        if a ~= b then
+            parent[b] = a
+            MergeRecordFields(a, b)
+        end
+    end
+
+    local idIndex = {}
+    local key, rec
+    for key, rec in pairs(store) do
+        if type(rec) == "table" then
+            if not parent[rec] then
+                parent[rec] = rec
+            end
+            local ids = FlightIdentityKeys(rec, key)
+            local i
+            for i = 1, #ids do
+                local id = ids[i]
+                local other = idIndex[id]
+                if other then
+                    union(other, rec)
+                    idIndex[id] = find(rec)
+                else
+                    idIndex[id] = rec
+                end
+            end
+        end
+    end
+
+    local toSet = {}
+    for key, rec in pairs(store) do
+        if type(rec) == "table" then
+            toSet[#toSet + 1] = { key = key, rec = find(rec) }
+        end
+    end
+    local i
+    for i = 1, #toSet do
+        store[toSet[i].key] = toSet[i].rec
+    end
+
+    local seenRec = {}
+    for key, rec in pairs(store) do
+        if type(rec) == "table" and not seenRec[rec] then
+            seenRec[rec] = true
+            Taxi.AttachPackNames(rec)
+            local aliases = RecordKeys(rec)
+            local ai
+            for ai = 1, #aliases do
+                store[aliases[ai]] = rec
+            end
+        end
+    end
+end
+
+local function FindExistingInStore(store, keys, n)
+    if type(store) ~= "table" then
+        return nil
+    end
+    local k
+    for k = 1, #keys do
+        if type(store[keys[k]]) == "table" then
+            return store[keys[k]]
+        end
+    end
+    local idSet = {}
+    local ids = FlightIdentityKeys(n)
+    for k = 1, #ids do
+        idSet[ids[k]] = true
+    end
+    for k = 1, #keys do
+        local extra = FlightIdentityKeys(nil, keys[k])
+        local ei
+        for ei = 1, #extra do
+            idSet[extra[ei]] = true
+        end
+    end
+    local key, rec
+    for key, rec in pairs(store) do
+        if type(rec) == "table" then
+            local recIds = FlightIdentityKeys(rec, key)
+            local ri
+            for ri = 1, #recIds do
+                if idSet[recIds[ri]] then
+                    return rec
+                end
+            end
+        end
+    end
+    return nil
+end
+
 -- Official discovery flag only. nil means unknown, and unknown must be
 -- treated as unopened -- never coerce nil to false.
 -- Forever has not live-verified TaxiNodeInfo: GetTaxiNodesForMap may omit
 -- isUndiscovered, and GetAllTaxiNodes usually exposes `state` instead.
--- Only Enum.FlightPathState Current/Reachable (or the string forms) are
--- accepted as confirmed discovered; bare numeric values are not assumed.
--- Unreachable is not treated as undiscovered and must not wipe persistence.
+-- Confirmed opened requires Current/Reachable (Enum.FlightPathState or
+-- those string forms). Bare numeric state values are not assumed.
+-- isUndiscovered=false alone is not confirmation: it may be set on a
+-- node that is only visible, not learned. If that flag is false but
+-- state is Unreachable, missing, or otherwise not Current/Reachable,
+-- the node stays unknown and must not be written as opened.
+-- isUndiscovered=true is still treated as explicitly unopened.
+-- Unreachable is not itself a wipe signal and must not clear a
+-- confirmed record just because the node is visible on this map.
+function Taxi.StateConfirmsOpened(state)
+    if Enum and Enum.FlightPathState then
+        if state == Enum.FlightPathState.Current or state == Enum.FlightPathState.Reachable then
+            return true
+        end
+    end
+    if type(state) == "string" then
+        local s = string.lower(state)
+        if s == "current" or s == "reachable" then
+            return true
+        end
+    end
+    return false
+end
+
 function Taxi.ExplicitUndiscovered(n)
     if type(n) ~= "table" then
         return nil
@@ -337,20 +637,8 @@ function Taxi.ExplicitUndiscovered(n)
     if n.isUndiscovered == true then
         return true
     end
-    if n.isUndiscovered == false then
+    if Taxi.StateConfirmsOpened(n.state) then
         return false
-    end
-    local state = n.state
-    if Enum and Enum.FlightPathState then
-        if state == Enum.FlightPathState.Current or state == Enum.FlightPathState.Reachable then
-            return false
-        end
-    end
-    if type(state) == "string" then
-        local s = string.lower(state)
-        if s == "current" or s == "reachable" then
-            return false
-        end
     end
     return nil
 end
@@ -544,20 +832,20 @@ function Taxi.CollectRelatedMaps(uiMapID, extraMapIDs)
     return list
 end
 
-local function ClearPersistedRecord(db, rec)
-    if type(rec) ~= "table" then
+local function ClearPersistedRecord(store, rec)
+    if type(store) ~= "table" or type(rec) ~= "table" then
         return
     end
     local key, v
     local toClear = {}
-    for key, v in pairs(db.discoveredTaxi) do
+    for key, v in pairs(store) do
         if v == rec then
             toClear[#toClear + 1] = key
         end
     end
     local i
     for i = 1, #toClear do
-        db.discoveredTaxi[toClear[i]] = nil
+        store[toClear[i]] = nil
     end
 end
 
@@ -569,6 +857,7 @@ function Taxi.RememberDiscovered(nodes, opts)
         return
     end
     local db = EnsureDB()
+    local store = ActiveDiscoveredTaxi(db)
     local i
     for i = 1, #nodes do
         local n = nodes[i]
@@ -587,22 +876,23 @@ function Taxi.RememberDiscovered(nodes, opts)
                 end
             end
             local keys = RecordKeys(keySource)
+            local seenKey = {}
+            local ki
+            for ki = 1, #keys do
+                seenKey[keys[ki]] = true
+            end
             if rawName then
                 local extra = RecordKeys({ name = rawName })
                 local ei
                 for ei = 1, #extra do
-                    keys[#keys + 1] = extra[ei]
+                    if not seenKey[extra[ei]] then
+                        seenKey[extra[ei]] = true
+                        keys[#keys + 1] = extra[ei]
+                    end
                 end
             end
             if n.isUndiscovered == false and #keys > 0 then
-                local existing
-                local k
-                for k = 1, #keys do
-                    if type(db.discoveredTaxi[keys[k]]) == "table" then
-                        existing = db.discoveredTaxi[keys[k]]
-                        break
-                    end
-                end
+                local existing = FindExistingInStore(store, keys, keySource)
                 local rec = existing or {}
                 rec.nodeID = n.nodeID or rec.nodeID
                 rec.name = n.name or rec.name
@@ -617,27 +907,39 @@ function Taxi.RememberDiscovered(nodes, opts)
                 rec.faction = n.faction or rec.faction
                 rec.factionName = n.factionName or rec.factionName
                 Taxi.ApplyZoneMapFields(rec)
+                Taxi.AttachPackNames(rec)
+                local k
                 for k = 1, #keys do
-                    db.discoveredTaxi[keys[k]] = rec
+                    store[keys[k]] = rec
                 end
                 -- Do not write flight names (short or "place, zone") into
                 -- mapIdByZoneName. Zone names come only from C_Map.GetMapInfo.
             elseif n.isUndiscovered == true then
                 local k
                 for k = 1, #keys do
-                    ClearPersistedRecord(db, db.discoveredTaxi[keys[k]])
-                    db.discoveredTaxi[keys[k]] = nil
+                    ClearPersistedRecord(store, store[keys[k]])
+                    store[keys[k]] = nil
+                end
+                -- Also clear any same-flight leftover objects (old compound
+                -- keys or split zh/en tables). Explicit unopened is a wipe
+                -- of this flight, not of other flights.
+                local leftover = FindExistingInStore(store, keys, keySource)
+                if leftover then
+                    ClearPersistedRecord(store, leftover)
                 end
             end
         end
     end
+    UnifyPersistedStore(store)
 end
 
 function Taxi.PersistedDiscoveredNodes()
     local db = EnsureDB()
+    local store = ActiveDiscoveredTaxi(db)
+    UnifyPersistedStore(store)
     local out, seen = {}, {}
     local id, n
-    for id, n in pairs(db.discoveredTaxi) do
+    for id, n in pairs(store) do
         if type(n) == "table" and not seen[n] then
             seen[n] = true
             local rec = {
@@ -676,8 +978,10 @@ function Taxi.DiscoveredNodeIDs(nodes)
         end
     end
     local db = EnsureDB()
+    local store = ActiveDiscoveredTaxi(db)
+    UnifyPersistedStore(store)
     local id, rec
-    for id, rec in pairs(db.discoveredTaxi) do
+    for id, rec in pairs(store) do
         if type(rec) == "table" and rec.nodeID ~= nil then
             add(rec.nodeID)
         else
@@ -801,8 +1105,9 @@ function Taxi.Snapshot(uiMapID, extraMapIDs)
         end
     end
     -- At a flight master, GetAllTaxiNodes may include nodes from other maps
-    -- of the same taxi system. Only Current / Reachable (or explicit
-    -- isUndiscovered=false) count as opened. Missing state stays unknown.
+    -- of the same taxi system. Only Current / Reachable count as opened.
+    -- isUndiscovered=false is not enough if state is missing, Unreachable,
+    -- or otherwise unconfirmed. Missing state stays unknown.
     if atFlightMaster then
         local reachable = Taxi.GetNodesAtFlightMaster(mapID)
         local r
@@ -828,8 +1133,11 @@ function Taxi.RefreshDiscovery(uiMapID, extraMapIDs)
     return Taxi.Snapshot(uiMapID, extraMapIDs)
 end
 
--- Record Current/Reachable nodes from the open taxi map into WayorderDB.
+-- Record Current/Reachable nodes from the open taxi map into the active
+-- (per-character when a key is known) opened-flight table in WayorderDB.
 -- Called once per TAXIMAP_OPENED, then again each later time the map opens.
+-- GetAllTaxiNodes is passed through RememberDiscovered, which only writes
+-- nodes whose state confirms Current/Reachable.
 function Taxi.PersistOpenedFromTaxiMap(uiMapID)
     if not atFlightMaster then
         return 0

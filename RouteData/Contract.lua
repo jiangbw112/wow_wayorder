@@ -203,6 +203,25 @@ Flight discovery:
   undiscovered flight master to learn it is allowed; flying from or to
   that node is not.
 
+  Confirmation of an opened flight point requires GetAllTaxiNodes state
+  Current or Reachable (Enum.FlightPathState or those string forms),
+  recorded when the taxi map is open. isUndiscovered=false alone is not
+  confirmation: if that flag is false but state is Unreachable, missing,
+  or otherwise not Current/Reachable, the node stays unknown and must
+  not be persisted or used on a flight leg. Bare numeric state values
+  are not assumed. Unreachable is not itself a wipe of an already
+  confirmed record.
+
+  WayorderDB is account-wide SavedVariables. Opened-flight records are
+  stored per character (name plus realm when available) in
+  discoveredTaxiByCharacter. The older account-level discoveredTaxi
+  table is preserved as discoveredTaxiLegacy and is not used for
+  planning once a character key is known; it is not imported into the
+  new buckets, because it may mix characters, factions, and nodes that
+  were only visible on the taxi map. Multiple persisted objects that
+  refer to the same flight (split zh/en names, or leftover "place, zone"
+  keys) are merged when read; old keys are kept.
+
   WayorderDB.mapIdByZoneName may only store zone names from
   C_Map.GetMapInfo (and its children). Flight labels such as
   "鹰巢山，辛特兰" must not be written there. Already-polluted compound
