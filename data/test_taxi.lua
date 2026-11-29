@@ -299,6 +299,73 @@ addon.Taxi.RememberDiscovered({
 })
 check("RememberDiscovered ignored off taximap", WayorderDB.discoveredTaxi[123] == nil)
 
+-- Compound Forever taxi names match short pack names.
+local chillCN = addon.Taxi.LookupPackFlightNames("冰风岗，西瘟疫之地")
+check("compound zh matches Chillwind Camp", chillCN and chillCN.name == "Chillwind Camp" and chillCN.nameCN == "冰风岗", chillCN and tostring(chillCN.name))
+local chillEN = addon.Taxi.LookupPackFlightNames("Chillwind Camp, Western Plaguelands")
+check("compound en , Zone matches Chillwind Camp", chillEN and chillEN.name == "Chillwind Camp" and chillEN.nameCN == "冰风岗", chillEN and tostring(chillEN.name))
+local aerieCN = addon.Taxi.LookupPackFlightNames("鹰巢山，辛特兰")
+check("compound zh matches Aerie Peak", aerieCN and aerieCN.name == "Aerie Peak" and aerieCN.nameCN == "鹰巢山", aerieCN and tostring(aerieCN.name))
+local aerieEN = addon.Taxi.LookupPackFlightNames("Aerie Peak, The Hinterlands")
+check("compound en matches Aerie Peak", aerieEN and aerieEN.name == "Aerie Peak")
+local lights = addon.Taxi.LookupPackFlightNames("Light's Hope Chapel")
+check("apostrophe name Light's Hope Chapel is not stripped", lights and lights.name == "Light's Hope Chapel")
+local nijel = addon.Taxi.LookupPackFlightNames("Nijel's Point")
+check("apostrophe name Nijel's Point is not stripped", nijel and nijel.name == "Nijel's Point")
+local attached = addon.Taxi.AttachPackNames({ name = "冰风岗，西瘟疫之地" })
+check("AttachPackNames fills pack names from compound zh", attached.name == "Chillwind Camp" and attached.nameCN == "冰风岗")
+
+-- Already-persisted compound names are discovered without reopening the taxi map.
+local keepDiscovered = WayorderDB.discoveredTaxi
+WayorderDB.discoveredTaxi = {}
+WayorderDB.discoveredTaxi["n:冰风岗，西瘟疫之地"] = {
+    name = "冰风岗，西瘟疫之地",
+    isUndiscovered = false,
+}
+local snapPersisted = addon.Taxi.Snapshot(1453)
+local persistedChill = nodeByName(snapPersisted.nodes, "Chillwind Camp") or nodeByName(snapPersisted.nodes, "冰风岗")
+check("persisted compound name is discovered without reopening taximap", persistedChill and persistedChill.isUndiscovered == false and persistedChill.name == "Chillwind Camp" and persistedChill.nameCN == "冰风岗", persistedChill and tostring(persistedChill.name) .. "/" .. tostring(persistedChill.nameCN) .. "/" .. tostring(persistedChill.isUndiscovered))
+
+-- RememberDiscovered must not write flight "place, zone" into mapIdByZoneName,
+-- and must not clear correct zone bindings. 2548 is only an unreliable frame
+-- in this test, not a Forever fact.
+WayorderDB.mapIdByZoneName = {
+    ["辛特兰"] = 1425,
+    ["西瘟疫之地"] = 1422,
+    ["暴风城"] = 1453,
+    ["鹰巢山，辛特兰"] = 2548,
+}
+WayorderDB.discoveredTaxi = {}
+_G.Enum = { FlightPathState = { Current = 0, Reachable = 1, Unreachable = 2 } }
+_G.C_TaxiMap.GetAllTaxiNodes = function(id)
+    return {
+        { name = "鹰巢山，辛特兰", uiMapID = 2548, position = { x = -0.12, y = 1.85 }, state = Enum.FlightPathState.Reachable },
+        { name = "冰风岗，西瘟疫之地", uiMapID = 2548, position = { x = 2.40, y = 0.10 }, state = Enum.FlightPathState.Reachable },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+check("polluted compound key is left in place", WayorderDB.mapIdByZoneName["鹰巢山，辛特兰"] == 2548)
+-- The pre-seeded polluted key may remain, but RememberDiscovered must not
+-- add short flight names or overwrite correct zone names.
+check("Aerie Peak short name not bound to 2548", WayorderDB.mapIdByZoneName["鹰巢山"] ~= 2548 and WayorderDB.mapIdByZoneName["aerie peak"] ~= 2548)
+check("Hinterlands binding kept", WayorderDB.mapIdByZoneName["辛特兰"] == 1425)
+check("Western Plaguelands binding kept", WayorderDB.mapIdByZoneName["西瘟疫之地"] == 1422)
+check("Stormwind binding kept", WayorderDB.mapIdByZoneName["暴风城"] == 1453)
+local snapBad = addon.Taxi.Snapshot(1453)
+local badAerie = nodeByName(snapBad.nodes, "鹰巢山") or nodeByName(snapBad.nodes, "Aerie Peak")
+check("compound taximap name still marks Aerie Peak opened", badAerie and badAerie.isUndiscovered == false and badAerie.name == "Aerie Peak", badAerie and tostring(badAerie.name) .. "/" .. tostring(badAerie.isUndiscovered))
+check("non-zone-map coords are not kept", badAerie and badAerie.x == nil and badAerie.y == nil and badAerie.uiMapID == nil, badAerie and tostring(badAerie.x) .. "," .. tostring(badAerie.y) .. "," .. tostring(badAerie.uiMapID))
+-- C_Map zone names can still be learned.
+maps[1425] = { name = "The Hinterlands", parentMapID = 1415, mapID = 1425 }
+maps[1422] = { name = "Western Plaguelands", parentMapID = 1415, mapID = 1422 }
+children[1415][#children[1415] + 1] = { mapID = 1425, name = "The Hinterlands" }
+children[1415][#children[1415] + 1] = { mapID = 1422, name = "Western Plaguelands" }
+addon.Taxi.CollectRelatedMaps(1453)
+check("C_Map zone name The Hinterlands still binds 1425", WayorderDB.mapIdByZoneName["the hinterlands"] == 1425)
+check("correct 辛特兰 binding still 1425 after collect", WayorderDB.mapIdByZoneName["辛特兰"] == 1425)
+addon.Taxi.OnTaximapClosed()
+WayorderDB.discoveredTaxi = keepDiscovered
+
 -- Source stays free of travel-execution APIs.
 local taxiSrc
 local fh = io.open("Taxi/Taxi.lua", "r") or io.open("../Taxi/Taxi.lua", "r")
