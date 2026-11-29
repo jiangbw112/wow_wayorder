@@ -366,6 +366,153 @@ check("correct 辛特兰 binding still 1425 after collect", WayorderDB.mapIdByZo
 addon.Taxi.OnTaximapClosed()
 WayorderDB.discoveredTaxi = keepDiscovered
 
+-- isUndiscovered=false is not confirmation unless state is Current/Reachable.
+-- This is the mis-record path in issue #22: a visible-but-unlearned node
+-- must not be written as opened.
+_G.Enum = { FlightPathState = { Current = 0, Reachable = 1, Unreachable = 2 } }
+WayorderDB.discoveredTaxi = {}
+_G.C_TaxiMap.GetAllTaxiNodes = function()
+    return {
+        { nodeID = 2, name = "Stormwind", position = { x = 0.716, y = 0.722 }, isUndiscovered = false, state = Enum.FlightPathState.Reachable },
+        { nodeID = 201, name = "Moonglade", nameCN = "月光林地", position = { x = 0.480, y = 0.672 }, isUndiscovered = false, state = Enum.FlightPathState.Unreachable },
+        { nodeID = 202, name = "Nighthaven", isUndiscovered = false },
+        { nodeID = 203, name = "Conflict Node", isUndiscovered = false, state = "Unreachable" },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+check("isUndiscovered=false + Reachable is still persisted", WayorderDB.discoveredTaxi[2] ~= nil)
+check("isUndiscovered=false + Unreachable is not persisted", WayorderDB.discoveredTaxi[201] == nil and WayorderDB.discoveredTaxi["n:moonglade"] == nil and WayorderDB.discoveredTaxi["n:月光林地"] == nil)
+check("isUndiscovered=false + missing state is not persisted", WayorderDB.discoveredTaxi[202] == nil)
+check("isUndiscovered=false + Unreachable string is not persisted", WayorderDB.discoveredTaxi[203] == nil)
+local snapStrict = addon.Taxi.Snapshot(1453)
+local moonBad = nodeByName(snapStrict.nodes, "Moonglade") or nodeByName(snapStrict.nodes, "月光林地") or nodeById(snapStrict.nodes, 201)
+local nightBad = nodeByName(snapStrict.nodes, "Nighthaven") or nodeById(snapStrict.nodes, 202)
+local conflictBad = nodeById(snapStrict.nodes, 203)
+local swOk = nodeById(snapStrict.nodes, 2)
+check("Unreachable Moonglade is not opened in snapshot", moonBad == nil or moonBad.isUndiscovered ~= false, moonBad and tostring(moonBad.isUndiscovered))
+check("missing-state node is not opened in snapshot", nightBad == nil or nightBad.isUndiscovered ~= false, nightBad and tostring(nightBad.isUndiscovered))
+check("conflicting state is not opened in snapshot", conflictBad == nil or conflictBad.isUndiscovered ~= false, conflictBad and tostring(conflictBad.isUndiscovered))
+check("Reachable Stormwind remains opened", swOk and swOk.isUndiscovered == false)
+check("Unreachable Moonglade is not in DiscoveredNodeIDs", not hasId(addon.Taxi.DiscoveredNodeIDs(snapStrict.nodes), 201))
+addon.Taxi.OnTaximapClosed()
+
+-- Already-confirmed records are not wiped just because the same node later
+-- appears as Unreachable (or isUndiscovered=false + Unreachable).
+WayorderDB.discoveredTaxi = {}
+_G.C_TaxiMap.GetAllTaxiNodes = function()
+    return {
+        { nodeID = 2, name = "Stormwind", position = { x = 0.716, y = 0.722 }, state = Enum.FlightPathState.Reachable },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+addon.Taxi.OnTaximapClosed()
+_G.C_TaxiMap.GetAllTaxiNodes = function()
+    return {
+        { nodeID = 2, name = "Stormwind", position = { x = 0.716, y = 0.722 }, isUndiscovered = false, state = Enum.FlightPathState.Unreachable },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+check("later Unreachable does not wipe a confirmed record", WayorderDB.discoveredTaxi[2] ~= nil)
+local snapKeep = addon.Taxi.Snapshot(1453)
+local swKeep = nodeById(snapKeep.nodes, 2)
+check("confirmed Stormwind stays opened after Unreachable sighting", swKeep and swKeep.isUndiscovered == false)
+addon.Taxi.OnTaximapClosed()
+
+-- Duplicate objects for one flight (split zh/en and leftover compound keys)
+-- are counted once on read; old keys are kept.
+WayorderDB.discoveredTaxi = {
+    ["n:moonglade"] = { name = "Moonglade" },
+    ["n:月光林地"] = { name = "月光林地" },
+    ["n:月光林地，月光林地"] = { name = "月光林地，月光林地" },
+}
+local moonKeysBefore = 0
+for k, v in pairs(WayorderDB.discoveredTaxi) do
+    if type(v) == "table" then
+        moonKeysBefore = moonKeysBefore + 1
+    end
+end
+local mergedMoon = addon.Taxi.PersistedDiscoveredNodes()
+local moonCount = 0
+local mi
+for mi = 1, #mergedMoon do
+    local n = mergedMoon[mi]
+    if addon.Taxi.NormalizeName(n.name) == "moonglade" or addon.Taxi.NormalizeName(n.name) == "月光林地" or addon.Taxi.NormalizeName(n.nameCN) == "月光林地" or addon.Taxi.NormalizeName(n.nameCN) == "moonglade" then
+        moonCount = moonCount + 1
+    end
+end
+check("split zh/en/compound Moonglade counts as one persisted node", moonCount == 1 and addon.Taxi.CountPersisted() == 1, "moonCount=" .. tostring(moonCount) .. " total=" .. tostring(addon.Taxi.CountPersisted()))
+check("legacy Moonglade keys are kept", WayorderDB.discoveredTaxi["n:moonglade"] ~= nil and WayorderDB.discoveredTaxi["n:月光林地"] ~= nil and WayorderDB.discoveredTaxi["n:月光林地，月光林地"] ~= nil)
+check("legacy Moonglade keys point at the same record", WayorderDB.discoveredTaxi["n:moonglade"] == WayorderDB.discoveredTaxi["n:月光林地"] and WayorderDB.discoveredTaxi["n:moonglade"] == WayorderDB.discoveredTaxi["n:月光林地，月光林地"])
+local moonKeysAfter = 0
+for k, v in pairs(WayorderDB.discoveredTaxi) do
+    if type(v) == "table" then
+        moonKeysAfter = moonKeysAfter + 1
+    end
+end
+check("unifying Moonglade does not drop old keys", moonKeysAfter >= moonKeysBefore, tostring(moonKeysBefore) .. " -> " .. tostring(moonKeysAfter))
+
+-- A later taximap write of the short pack name should reuse that record,
+-- not add a second object.
+_G.C_TaxiMap.GetAllTaxiNodes = function()
+    return {
+        { name = "月光林地", position = { x = 0.480, y = 0.672 }, state = Enum.FlightPathState.Reachable },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+check("rewriting Moonglade still counts as one node", addon.Taxi.CountPersisted() == 1, tostring(addon.Taxi.CountPersisted()))
+addon.Taxi.OnTaximapClosed()
+
+-- Per-character buckets: do not import the account-level table, and do
+-- not let a Horde character's opened records leak to an Alliance character.
+addon.Taxi.ClearTestStorageKey()
+WayorderDB = {
+    discoveredTaxi = {
+        [1] = { nodeID = 1, name = "Orgrimmar", nameCN = "奥格瑞玛" },
+        ["n:orgrimmar"] = nil, -- set below to the same object
+    },
+    mapIdByZoneName = {},
+}
+WayorderDB.discoveredTaxi["n:orgrimmar"] = WayorderDB.discoveredTaxi[1]
+WayorderDB.discoveredTaxi["n:奥格瑞玛"] = WayorderDB.discoveredTaxi[1]
+addon.Taxi.SetTestStorageKey("Allychar-Testrealm")
+local allyNodes = addon.Taxi.PersistedDiscoveredNodes()
+check("Alliance character does not inherit account-level Horde records", #allyNodes == 0, tostring(#allyNodes))
+check("account-level records are preserved as legacy", WayorderDB.discoveredTaxiLegacy and WayorderDB.discoveredTaxiLegacy[1] and WayorderDB.discoveredTaxiLegacy[1].name == "Orgrimmar")
+_G.C_TaxiMap.GetAllTaxiNodes = function()
+    return {
+        { name = "Ironforge", position = { x = 0.558, y = 0.480 }, state = Enum.FlightPathState.Reachable },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+addon.Taxi.OnTaximapClosed()
+check("Alliance character persisted Ironforge in its own bucket", addon.Taxi.CountPersisted() == 1, tostring(addon.Taxi.CountPersisted()))
+local allyStore = addon.Taxi.ActiveDiscoveredTaxi()
+check("Alliance writes go to the character bucket, not the legacy table", allyStore ~= WayorderDB.discoveredTaxiLegacy and allyStore == WayorderDB.discoveredTaxiByCharacter["Allychar-Testrealm"])
+check("legacy Orgrimmar is still present after Alliance persist", WayorderDB.discoveredTaxiLegacy[1] and WayorderDB.discoveredTaxiLegacy[1].name == "Orgrimmar")
+
+addon.Taxi.SetTestStorageKey("Hordechar-Testrealm")
+local hordeNodes = addon.Taxi.PersistedDiscoveredNodes()
+check("Horde character does not see Alliance Ironforge", #hordeNodes == 0, tostring(#hordeNodes))
+_G.C_TaxiMap.GetAllTaxiNodes = function()
+    return {
+        { name = "Orgrimmar", state = Enum.FlightPathState.Reachable },
+    }
+end
+addon.Taxi.OnTaximapOpened()
+addon.Taxi.OnTaximapClosed()
+check("Horde character persisted Orgrimmar in its own bucket", addon.Taxi.CountPersisted() == 1, tostring(addon.Taxi.CountPersisted()))
+local hordeHasOrg = nodeByName(addon.Taxi.PersistedDiscoveredNodes(), "Orgrimmar") or nodeByName(addon.Taxi.PersistedDiscoveredNodes(), "奥格瑞玛")
+check("Horde Orgrimmar is opened for that character only", hordeHasOrg and hordeHasOrg.isUndiscovered == false)
+
+addon.Taxi.SetTestStorageKey("Allychar-Testrealm")
+local allyAgain = addon.Taxi.PersistedDiscoveredNodes()
+local allyHasOrg = nodeByName(allyAgain, "Orgrimmar") or nodeByName(allyAgain, "奥格瑞玛")
+local allyHasIF = nodeByName(allyAgain, "Ironforge") or nodeByName(allyAgain, "铁炉堡")
+check("Alliance character still does not see Horde Orgrimmar", allyHasOrg == nil, allyHasOrg and allyHasOrg.name)
+check("Alliance character still has its own Ironforge", allyHasIF and allyHasIF.isUndiscovered == false)
+addon.Taxi.ClearTestStorageKey()
+WayorderDB.discoveredTaxi = {}
+
 -- Source stays free of travel-execution APIs.
 local taxiSrc
 local fh = io.open("Taxi/Taxi.lua", "r") or io.open("../Taxi/Taxi.lua", "r")

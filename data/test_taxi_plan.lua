@@ -38,6 +38,10 @@ local maps = {
     [1443] = { name = "Desolace", parentMapID = 1414, mapID = 1443 },
     [1415] = { name = "Eastern Kingdoms", parentMapID = nil, mapID = 1415 },
     [1414] = { name = "Kalimdor", parentMapID = nil, mapID = 1414 },
+    [1455] = { name = "Ironforge", parentMapID = 1415, mapID = 1455 },
+    [1450] = { name = "Moonglade", parentMapID = 1414, mapID = 1450 },
+    [1439] = { name = "Darkshore", parentMapID = 1414, mapID = 1439 },
+    [1437] = { name = "Wetlands", parentMapID = 1415, mapID = 1437 },
 }
 _G.C_Map = {
     GetMapInfo = function(id) return maps[id] end,
@@ -139,10 +143,16 @@ addon.Planner.SetTestZoneMaps({
     ["燃烧平原"] = 1428,
     ["Loch Modan"] = 1432,
     ["洛克莫丹"] = 1432,
+    ["Moonglade"] = 1450,
+    ["月光林地"] = 1450,
 })
 addon.Planner.SetMapInfo(1427, { mapId = 1427, zone = "Searing Gorge", zoneCN = "灼热峡谷", name = "Searing Gorge", continent = "eastern_kingdoms" })
 addon.Planner.SetMapInfo(1440, { mapId = 1440, zone = "Ashenvale", zoneCN = "灰谷", name = "Ashenvale", continent = "kalimdor" })
 addon.Planner.SetMapInfo(1443, { mapId = 1443, zone = "Desolace", zoneCN = "凄凉之地", name = "Desolace", continent = "kalimdor" })
+addon.Planner.SetMapInfo(1455, { mapId = 1455, zone = "Ironforge", zoneCN = "铁炉堡", name = "Ironforge", continent = "eastern_kingdoms" })
+addon.Planner.SetMapInfo(1450, { mapId = 1450, zone = "Moonglade", zoneCN = "月光林地", name = "Moonglade", continent = "kalimdor" })
+addon.Planner.SetMapInfo(1439, { mapId = 1439, zone = "Darkshore", zoneCN = "黑海岸", name = "Darkshore", continent = "kalimdor" })
+addon.Planner.SetMapInfo(1437, { mapId = 1437, zone = "Wetlands", zoneCN = "湿地", name = "Wetlands", continent = "eastern_kingdoms" })
 
 local function collectModes(result)
     local modes, text = {}, ""
@@ -387,6 +397,94 @@ check("EK+Theramore+Nijel SG-Maraudon still crosses the sea", hasMode(modes, "bo
 check("EK+Theramore+Nijel SG-Maraudon first rides to Thorium Point", firstLegMentions(r, "瑟银哨塔", "Thorium Point"), allText)
 check("EK+Theramore+Nijel SG-Maraudon does not start by riding to Booty Bay", not startsWithRideToBooty(r), allText)
 check("EK+Theramore+Nijel SG-Maraudon uses Theramore or Nijel's Point", textHas(allText, "塞拉摩", "Theramore", "尼耶尔前哨站", "Nijel's"), allText)
+
+-- Issue #22: Alliance in Ironforge, destination in Moonglade. Moonglade
+-- appears on the open taxi map as isUndiscovered=false but Unreachable
+-- (visible, not confirmed learned). That combination must not be written
+-- as opened, and the route must not fly Auberdine → Moonglade.
+-- Destination uses the pack Alliance Moonglade flight coordinates
+-- (48, 67.2), already used by the live 0.1.6 report's flight leg.
+-- uiMapID 1450 is only a test zone binding, not written into product data.
+local function fliesAuberdineToMoonglade(result)
+    local i
+    for i = 1, #(result.legs or {}) do
+        local leg = result.legs[i]
+        if leg.mode == "flight" then
+            local blob = table.concat({
+                leg.instruction or "",
+                " ",
+                leg.detail or "",
+                " ",
+                leg.from and (leg.from.label or "") or "",
+                "->",
+                leg.to and (leg.to.label or "") or "",
+            }, "")
+            local fromAub = blob:find("奥伯丁", 1, true) or blob:find("Auberdine", 1, true)
+            local toMoon = blob:find("月光林地", 1, true) or blob:find("Moonglade", 1, true) or blob:find("永夜港", 1, true) or blob:find("Nighthaven", 1, true)
+            -- The reported instruction was "在奥伯丁乘飞往月光林地".
+            if (leg.instruction or ""):find("在奥伯丁乘飞往月光林地", 1, true) then
+                return true
+            end
+            if (leg.instruction or ""):find("乘飞往月光林地", 1, true) and fromAub then
+                return true
+            end
+            if fromAub and toMoon then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function planIronforgeToMoonglade()
+    local snap = addon.Taxi.Snapshot(1455, { 1450, 1439, 1437 })
+    return addon.Planner.Plan({
+        origin = { mapId = 1455, x = 0.558, y = 0.480 },
+        player = {
+            faction = "alliance",
+            level = 51,
+            discoveredTaxiNodes = addon.Taxi.DiscoveredNodeIDs(snap.nodes),
+        },
+        stops = { { id = "quest:7066", source = "quest_turnin", label = "生命之种", mapId = 1450, x = 0.480, y = 0.672 } },
+        taxi = snap,
+    }), snap
+end
+
+persistTaxi({
+    { name = "铁炉堡", position = { x = 0.558, y = 0.480 }, state = Enum.FlightPathState.Current },
+    { name = "米奈希尔港", position = { x = 0.094, y = 0.596 }, state = Enum.FlightPathState.Reachable },
+    { name = "奥伯丁", position = { x = 0.364, y = 0.456 }, state = Enum.FlightPathState.Reachable },
+    { name = "暴风城", position = { x = 0.716, y = 0.722 }, state = Enum.FlightPathState.Reachable },
+    { name = "月光林地", position = { x = 0.480, y = 0.672 }, isUndiscovered = false, state = Enum.FlightPathState.Unreachable },
+    { name = "永夜港", isUndiscovered = false, state = "Unreachable" },
+})
+local moonPersisted = addon.Taxi.PersistedDiscoveredNodes()
+local moonWritten = false
+local pi
+for pi = 1, #moonPersisted do
+    local n = moonPersisted[pi]
+    local key = addon.Taxi.NormalizeName(n.name) or addon.Taxi.NormalizeName(n.nameCN)
+    if key == "moonglade" or key == "月光林地" or key == "nighthaven" or key == "永夜港" then
+        moonWritten = true
+    end
+end
+check("issue22 Moonglade Unreachable is not persisted as opened", not moonWritten, tostring(addon.Taxi.CountPersisted()))
+
+local rMoon, snapMoon = planIronforgeToMoonglade()
+local modesMoon, textMoon = collectModes(rMoon)
+print("  issue22 IF-Moonglade: status=" .. tostring(rMoon.status) .. " modes=" .. table.concat(modesMoon, ",") .. " legs=" .. textMoon)
+local moonSnapNode
+for pi = 1, #(snapMoon.nodes or {}) do
+    local n = snapMoon.nodes[pi]
+    local key = addon.Taxi.NormalizeName(n.name) or addon.Taxi.NormalizeName(n.nameCN)
+    if (key == "moonglade" or key == "月光林地") and n.isUndiscovered == false then
+        moonSnapNode = n
+    end
+end
+check("issue22 snapshot does not mark Moonglade opened", moonSnapNode == nil, moonSnapNode and tostring(moonSnapNode.name))
+check("issue22 IF-Moonglade still finds a route", rMoon.ok == true and rMoon.status == "ok", tostring(rMoon.status) .. " " .. tostring(rMoon.message))
+check("issue22 does not fly Auberdine to Moonglade", not fliesAuberdineToMoonglade(rMoon), textMoon)
+check("issue22 may use a recorded boat or land connection", hasMode(modesMoon, "boat") or hasMode(modesMoon, "zeppelin") or hasMode(modesMoon, "walk") or hasMode(modesMoon, "ride"), table.concat(modesMoon, ","))
 
 print("----")
 if failed > 0 then
