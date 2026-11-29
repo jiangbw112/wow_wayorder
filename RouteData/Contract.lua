@@ -282,7 +282,16 @@ Land fallback and sea crossings (Phase 1 incremental; does not change
   still disconnected, phase 2 adds cheaper feeder edges from virtuals
   to same-continent transit nodes that already have verified
   coordinates (so "walk to a flight point, then fly" stays cheaper
-  than "ride straight to the destination"). Only if the tour is still
+  than "ride straight to the destination"). A feeder is added only
+  from a virtual that is still off the official transit network
+  (cannot already reach a flight, boat, zeppelin, tram, or portal
+  edge). If official transport already carries that point (for
+  example Searing Gorge already reaches Booty Bay by flight), the
+  planner must not add a cheaper cross-zone land shortcut to Booty
+  Bay, Powderfuse Port, or another same-continent dock that would
+  displace the flight, just because the Kalimdor side still needs a
+  last-mile ride to Maraudon. Last-mile feeders on a still-
+  disconnected stretch remain allowed. Only if the tour is still
   disconnected does phase 3 add a direct same-continent land fallback
   between virtuals (internal cost of several default-zone widths at
   ground speed). Feeder edges use a lower internal cost (one default
