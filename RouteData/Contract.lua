@@ -194,11 +194,29 @@ Flight discovery:
   player.discoveredTaxiNodes. The static pack does not contain C_TaxiMap
   numeric IDs, and the planner will not invent them. A named taxi snapshot
   is required to mark pack flight points as opened (matched by name /
-  nameCN). discoveredTaxiNodes IDs alone, without a snapshot that carries
+  nameCN, after stripping a single Forever "place, zone" / "地名，区域"
+  suffix so "冰风岗，西瘟疫之地" matches 冰风岗 / Chillwind Camp). Already
+  persisted compound names match on later lookups without reopening the
+  taxi map. discoveredTaxiNodes IDs alone, without a snapshot that carries
   those names, do not confirm discovery of a pack node; numeric IDs only
   confirm a snapshot node that already has the same nodeID. Walking to an
   undiscovered flight master to learn it is allowed; flying from or to
   that node is not.
+
+  WayorderDB.mapIdByZoneName may only store zone names from
+  C_Map.GetMapInfo (and its children). Flight labels such as
+  "鹰巢山，辛特兰" must not be written there. Already-polluted compound
+  keys are ignored at read time; correct zone bindings (for example
+  辛特兰=1425, 西瘟疫之地=1422, 暴风城=1453) are left in place.
+
+  Coordinates from the open taxi map are used as zone-map coordinates
+  only when x/y are in C_Map 0-1. Values outside that range, or
+  negative, are not used to draw lines or select points. Some taxi-map
+  frames have been observed under uiMapID 2548 (Eastern Kingdoms) and
+  2652 (Kalimdor); those IDs have not been pinned with a live dumpids
+  and are used only as an unreliable-frame filter, not as product facts
+  (do not treat them as Riverglades or any other named zone, and do not
+  write them into the static transport pack or zone-name bindings).
 
 Detours (Phase 1 incremental; does not change 0.1 main fields):
   Planning is one open tour of every checked stop that has coordinates
