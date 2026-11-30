@@ -3143,6 +3143,12 @@ local function PlanOnce(request, profile)
 
     local playerFaction = request.player.faction
     local level = request.player.level or 1
+    -- Zone bindings and the current taxi snapshot must be in place before
+    -- markExceptionsInto: NodesInMap already consults ResolveNodeMapId,
+    -- which reads zoneToMapId and snapshotMapByName. Learning after the
+    -- first mark would reuse the previous request's leftover snapshot.
+    ImportPersistedMapNames()
+    LearnSnapshotNodeMaps(request)
     local exceptionIds = {}
     -- Mark static nodes very close to origin/stops in the same zone as exceptions (destinations).
     local function markExceptionsInto(target, mapId, x, y)
@@ -3165,9 +3171,6 @@ local function PlanOnce(request, profile)
     for si = 1, n do
         markExceptionsInto(exceptionIds, stops[si].mapId, stops[si].x, stops[si].y)
     end
-
-    ImportPersistedMapNames()
-    LearnSnapshotNodeMaps(request)
 
     local graph = NewGraph()
     local discovery = BuildDiscovery(request, byId)
@@ -3323,6 +3326,23 @@ local function PlanOnce(request, profile)
             return nil
         end
         tour.cost = HEARTH_CAST_SECONDS + (tour.cost or 0)
+        -- tour.hk was built from "hearthbind", so costOfList does not
+        -- include the cast. chosen.cost already has +HEARTH_CAST_SECONDS;
+        -- wrap costOfList to keep EvaluateDetours leave-one-out aligned
+        -- (empty list stays 0; do not recompute the table).
+        if tour.hk then
+            local innerCostOfList = tour.hk.costOfList
+            tour.hk.costOfList = function(list)
+                if type(list) ~= "table" or #list == 0 then
+                    return 0
+                end
+                local c = innerCostOfList(list)
+                if c == nil then
+                    return nil
+                end
+                return HEARTH_CAST_SECONDS + c
+            end
+        end
         return tour
     end
 

@@ -2632,6 +2632,179 @@ progStops, progIdx, progSeg = addon.Planner.DeriveProgress(lastOnly, { mapId = 1
 check("arriving at last stop marks it visited", progStops[1].status == "visited" and progStops[2].status == "visited")
 check("arriving at last stop keeps last segment for display", progSeg == lastOnly.segments[2])
 
+-- New locals would exceed Lua 5.1's 200-local main-chunk limit, so this
+-- block runs in its own function.
+;(function()
+-- Hearth detour cost must stay consistent when Plan() reuses chosen.hk.
+-- PlanHearthBranch adds HEARTH_CAST_SECONDS to tour.cost; if tour.hk is
+-- reused unwrapped, EvaluateDetours leave-one-out extras are inflated by 10.
+local function captureEval(fn)
+    local captured
+    local orig = addon.Planner.EvaluateDetours
+    addon.Planner.EvaluateDetours = function(order, matrix, originKey, origin, stops, fullCost, hk)
+        captured = {
+            order = order,
+            matrix = matrix,
+            originKey = originKey,
+            origin = origin,
+            stops = stops,
+            fullCost = fullCost,
+        }
+        return orig(order, matrix, originKey, origin, stops, fullCost, hk)
+    end
+    local ok, result = pcall(fn)
+    addon.Planner.EvaluateDetours = orig
+    if not ok then
+        error(result)
+    end
+    return result, captured
+end
+
+local function detourDump(d)
+    if not d then
+        return "nil"
+    end
+    return string.format("%s extra=%s rest=%s ratio=%s reason=%s reasons=%s unit=%s",
+        tostring(d.id),
+        tostring(d.extraInternalCost),
+        tostring(d.remainingInternalCost),
+        tostring(d.costRatio),
+        tostring(d.reason),
+        table.concat(d.reasons or {}, ","),
+        tostring(d.costUnit))
+end
+
+local function detoursMatch(a, b)
+    a, b = a or {}, b or {}
+    if #a ~= #b then
+        return false, "count " .. tostring(#a) .. " vs " .. tostring(#b)
+    end
+    local i
+    for i = 1, #a do
+        local x, y = a[i], b[i]
+        if x.id ~= y.id
+            or x.reason ~= y.reason
+            or table.concat(x.reasons or {}, ",") ~= table.concat(y.reasons or {}, ",")
+            or x.extraInternalCost ~= y.extraInternalCost
+            or x.remainingInternalCost ~= y.remainingInternalCost
+            or x.costRatio ~= y.costRatio
+            or x.costUnit ~= y.costUnit then
+            return false, detourDump(x) .. " vs " .. detourDump(y)
+        end
+    end
+    return true
+end
+
+local hearthDetourStops = {
+    { id = "user:gold1", source = "user", label = "闪金镇附近A", mapId = 1429, x = 0.438, y = 0.658 },
+    { id = "user:gold2", source = "user", label = "闪金镇附近B", mapId = 1429, x = 0.440, y = 0.660 },
+    { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 },
+}
+local hearthDetourOrigin = { mapId = 1446, x = 0.51, y = 0.29 }
+local hearthDetourReq = {
+    origin = hearthDetourOrigin,
+    player = {
+        faction = "alliance",
+        level = 40,
+        bindLocation = "闪金镇",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = hearthDetourStops,
+}
+local hearthDetourResult, hearthCaptured = captureEval(function()
+    return addon.Planner.Plan(hearthDetourReq)
+end)
+check("hearth-detour plan uses hearth", hearthDetourResult and hearthDetourResult.ok == true and hearthDetourResult.hearth and hearthDetourResult.hearth.used == true, hearthDetourResult and tostring(hearthDetourResult.status) .. " used=" .. tostring(hearthDetourResult.hearth and hearthDetourResult.hearth.used))
+check("hearth-detour first leg is hearth", hearthDetourResult and hearthDetourResult.legs and hearthDetourResult.legs[1] and hearthDetourResult.legs[1].mode == "hearth", hearthDetourResult and hearthDetourResult.legs and hearthDetourResult.legs[1] and hearthDetourResult.legs[1].mode)
+check("hearth-detour captured the tour matrix", hearthCaptured and hearthCaptured.matrix ~= nil and hearthCaptured.fullCost == hearthDetourResult.internalTourCost)
+local hearthIndep = nil
+if hearthCaptured and hearthCaptured.matrix then
+    -- Rebuild without hk so origin-edge costs (already +10) are the only source of the cast offset.
+    hearthIndep = addon.Planner.EvaluateDetours(
+        hearthDetourResult.visitOrder,
+        hearthCaptured.matrix,
+        "origin",
+        hearthDetourOrigin,
+        hearthDetourStops,
+        hearthDetourResult.internalTourCost
+    )
+end
+local hearthSame, hearthWhy = detoursMatch(hearthDetourResult and hearthDetourResult.detourStops, hearthIndep)
+check("hearth-detour Plan detourStops match EvaluateDetours without hk", hearthSame, hearthWhy)
+
+-- Snapshot order: markExceptionsInto must see the current request's taxi
+-- snapshot, not leftover snapshotMapByName from a previous Plan().
+-- Run the same leftover-then-current sequence with a CN-only snapshot
+-- (full-width comma compound name, no English name) and an EN snapshot
+-- ("Name, Zone"), covering 国服 and 外服.
+local function exceptionKeys(ex)
+    local k, parts = nil, {}
+    for k, v in pairs(ex or {}) do
+        if v == true then
+            parts[#parts + 1] = k
+        end
+    end
+    table.sort(parts)
+    return table.concat(parts, ",")
+end
+
+local function runSnapshotOrderCase(prefix, oldNodes, newNodes, staleId, freshId)
+    addon.Planner.LearnSnapshotNodeMapsForTest({ taxi = { nodes = {} } })
+    addon.Planner.ClearMapInfo()
+    addon.Planner.SetMapInfo(2001, { mapId = 2001, continent = "eastern_kingdoms" })
+    local rOld = addon.Planner.Plan({
+        origin = { mapId = 2001, x = 0.50, y = 0.60 },
+        player = { faction = "alliance", level = 40 },
+        stops = { { id = "user:snap-old", source = "user", label = "旧快照点", mapId = 2001, x = 0.51, y = 0.61 } },
+        taxi = { nodes = oldNodes },
+    })
+    local exOld = addon.Planner._lastExceptionIds or {}
+    check(prefix .. " old snapshot marks " .. staleId, exOld[staleId] == true, "status=" .. tostring(rOld.status) .. " exceptions=" .. exceptionKeys(exOld))
+    check(prefix .. " old snapshot does not mark " .. freshId, exOld[freshId] ~= true, exceptionKeys(exOld))
+    local rNew = addon.Planner.Plan({
+        origin = { mapId = 2001, x = 0.428, y = 0.85 },
+        player = { faction = "alliance", level = 40 },
+        stops = { { id = "user:snap-new", source = "user", label = "新快照点", mapId = 2001, x = 0.430, y = 0.85 } },
+        taxi = { nodes = newNodes },
+    })
+    local exNew = addon.Planner._lastExceptionIds or {}
+    check(prefix .. " new snapshot marks " .. freshId, exNew[freshId] == true, "status=" .. tostring(rNew.status) .. " exceptions=" .. exceptionKeys(exNew))
+    check(prefix .. " new snapshot does not keep stale " .. staleId, exNew[staleId] ~= true, exceptionKeys(exNew))
+end
+
+local savedSnapDB = nil
+if _G.WayorderDB then
+    savedSnapDB = WayorderDB.mapIdByZoneName
+end
+_G.WayorderDB = _G.WayorderDB or {}
+WayorderDB.mapIdByZoneName = {}
+
+runSnapshotOrderCase(
+    "CN-only snapshot",
+    { { name = "暴风城", uiMapID = 2001, isUndiscovered = false, state = "Current" } },
+    { { name = "冰风岗，西瘟疫之地", uiMapID = 2001, isUndiscovered = false, state = "Current" } },
+    "stormwind",
+    "chillwind_camp"
+)
+runSnapshotOrderCase(
+    "EN snapshot",
+    { { name = "Stormwind, Stormwind City", uiMapID = 2001, isUndiscovered = false, state = "Current" } },
+    { { name = "Chillwind Camp, Western Plaguelands", uiMapID = 2001, isUndiscovered = false, state = "Current" } },
+    "stormwind",
+    "chillwind_camp"
+)
+
+WayorderDB.mapIdByZoneName = savedSnapDB or {}
+addon.Planner.ClearMapInfo()
+addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
+addon.Planner.SetTestZoneMaps({
+    ["Feralas"] = 1444,
+    ["菲拉斯"] = 1444,
+})
+
+end)()
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)
