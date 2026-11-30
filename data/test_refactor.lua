@@ -373,12 +373,35 @@ local stops, idx = addon.Planner.DeriveProgress(result, { mapId = 1, x = 0.10, y
 check("arrived at first stop", idx == 2, idx)
 check("visited label from Locale", stops[1] and stops[1].status == "visited" and stops[1].statusLabel == addon.L.PROGRESS_VISITED, stops[1] and stops[1].statusLabel)
 check("current label from Locale", stops[2] and stops[2].status == "current" and stops[2].statusLabel == addon.L.PROGRESS_CURRENT, stops[2] and stops[2].statusLabel)
--- Just outside ARRIVE_EPS (0.04): 0.041^2 > 0.04^2, should not count as arrived.
+-- Fresh result, just outside ARRIVE_EPS (0.04): 0.041^2 > 0.04^2, not arrived.
+local fresh = {
+    status = "ok",
+    visitOrder = { "a", "b" },
+    segments = {
+        { legs = { { to = { mapId = 1, x = 0.10, y = 0.10 } } } },
+        { legs = { { to = { mapId = 1, x = 0.50, y = 0.50 } } } },
+    },
+}
+stops, idx = addon.Planner.DeriveProgress(fresh, { mapId = 1, x = 0.10 + 0.041, y = 0.10 })
+check("outside arrive eps on a fresh result is still current first", idx == 1, idx)
+-- After arriving at stop 1, leaving the radius must not bounce back.
 stops, idx = addon.Planner.DeriveProgress(result, { mapId = 1, x = 0.10 + 0.041, y = 0.10 })
-check("outside arrive eps is still current first", idx == 1, idx)
--- Just inside: 0.039^2 <= 0.04^2.
-stops, idx = addon.Planner.DeriveProgress(result, { mapId = 1, x = 0.10 + 0.039, y = 0.10 })
+check("leaving first stop does not bounce progress", idx == 2 and stops[1] and stops[1].status == "visited", idx)
+-- Just inside on a fresh result: 0.039^2 <= 0.04^2.
+stops, idx = addon.Planner.DeriveProgress(fresh, { mapId = 1, x = 0.10 + 0.039, y = 0.10 })
 check("inside arrive eps marks first visited", idx == 2, idx)
+-- Standing at stop 3 must not mark stops 1 and 2 visited.
+local three = {
+    status = "ok",
+    visitOrder = { "a", "b", "c" },
+    segments = {
+        { legs = { { to = { mapId = 1, x = 0.10, y = 0.10 } } } },
+        { legs = { { to = { mapId = 1, x = 0.50, y = 0.50 } } } },
+        { legs = { { to = { mapId = 1, x = 0.80, y = 0.80 } } } },
+    },
+}
+stops, idx = addon.Planner.DeriveProgress(three, { mapId = 1, x = 0.80, y = 0.80 })
+check("standing at third stop does not skip the first two", idx == 1 and stops[1] and stops[1].status == "current", idx)
 
 -- Locale strings match the previous hardcoded wording.
 check("QUEST_LIST_ALL wording unchanged", addon.L.QUEST_LIST_ALL == "任务日志（待交优先显示在日志顺序中）：")
