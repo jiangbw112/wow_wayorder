@@ -47,7 +47,36 @@ local FEEDER_EXTRA_HOP_ZONES = 2
 
 local mapInfoOverride = {}
 local zoneToMapId = {}
+-- Name-only fallback from LearnMapName. Never used when C_Map can answer,
+-- and never stored in mapInfoOverride (a shell would skip world size / parent).
+local mapNameFallback = {}
 local discoveredNameOverride = nil -- set of node ids for tests
+-- Filled when the adjacency table is loaded; used earlier for pack name aliases.
+local zoneCanonLookup = nil
+local activeRouteProfile = nil
+local ZoneHops
+
+local function CanonZoneName(name)
+    if type(name) ~= "string" or name == "" then
+        return nil
+    end
+    local key = string.lower(name)
+    if zoneCanonLookup then
+        return zoneCanonLookup[name] or zoneCanonLookup[key] or key
+    end
+    return key
+end
+
+local function ZoneNameEquals(a, b)
+    if type(a) ~= "string" or type(b) ~= "string" or a == "" or b == "" then
+        return false
+    end
+    if string.lower(a) == string.lower(b) then
+        return true
+    end
+    local ca, cb = CanonZoneName(a), CanonZoneName(b)
+    return ca ~= nil and cb ~= nil and ca == cb
+end
 
 -- Observed on the open taxi map; not pinned with live dumpids. Used only
 -- to ignore already-polluted mapIdByZoneName entries that stored these
@@ -130,12 +159,18 @@ end
 function Planner.ClearMapInfo()
     mapInfoOverride = {}
     zoneToMapId = {}
+    mapNameFallback = {}
 end
 
 function Planner.LearnMapName(mapId, name)
+    -- Only maintain the name index. Do not write a {mapId,name,zone} shell
+    -- into mapInfoOverride: ResolveMap would then skip C_Map.GetMapWorldSize
+    -- and the parent-chain continent walk, leaving zones with no static
+    -- nodes (Elwynn, Dun Morogh, Durotar, Mulgore, ...) without a continent
+    -- or a real map size.
     IndexMapName(mapId, name)
-    if mapId and name and not mapInfoOverride[mapId] then
-        mapInfoOverride[mapId] = { mapId = mapId, name = name, zone = name }
+    if mapId and name and not mapNameFallback[mapId] then
+        mapNameFallback[mapId] = { mapId = mapId, name = name, zone = name }
     end
 end
 
@@ -259,6 +294,10 @@ local function IndexPackContinents()
             for k = 1, #names do
                 if names[k] and names[k] ~= "" then
                     packContinentByZone[lower(names[k])] = n.continent
+                    local canon = CanonZoneName(names[k])
+                    if canon then
+                        packContinentByZone[canon] = n.continent
+                    end
                 end
             end
         end
@@ -270,7 +309,16 @@ local function ContinentFromPackName(name)
     if type(name) ~= "string" or name == "" then
         return nil
     end
-    return IndexPackContinents()[lower(name)]
+    local idx = IndexPackContinents()
+    local hit = idx[lower(name)]
+    if hit then
+        return hit
+    end
+    local canon = CanonZoneName(name)
+    if canon and canon ~= lower(name) then
+        return idx[canon]
+    end
+    return nil
 end
 
 local function confRank(c)
@@ -331,60 +379,72 @@ function Planner.ResolveMap(mapId)
     if mapId ~= nil and mapInfoOverride[mapId] then
         return mapInfoOverride[mapId]
     end
-    if mapId == nil or not C_Map then
-        return nil
-    end
-    local info = {}
-    if C_Map.GetMapInfo then
-        local mi = C_Map.GetMapInfo(mapId)
-        if mi then
-            info.zone = mi.name
-            info.name = mi.name
-            info.mapType = mi.mapType
-            info.parent = mi.parentMapID
+    if mapId ~= nil and C_Map then
+        local info = {}
+        local got = false
+        if C_Map.GetMapInfo then
+            local mi = C_Map.GetMapInfo(mapId)
+            if mi then
+                info.zone = mi.name
+                info.name = mi.name
+                info.mapType = mi.mapType
+                info.parent = mi.parentMapID
+                got = true
+            end
+        end
+        if C_Map.GetMapWorldSize then
+            local w, h = C_Map.GetMapWorldSize(mapId)
+            if addon.Util and addon.Util.IsReadable and addon.Util.IsReadable(w) then
+                info.widthYards = w
+                info.heightYards = h
+                got = true
+            elseif type(w) == "number" and type(h) == "number" then
+                info.widthYards = w
+                info.heightYards = h
+                got = true
+            end
+        end
+        -- Climb parents to guess continent when possible.
+        if C_Map.GetMapInfo and info.parent then
+            local pid = info.parent
+            local guard = 0
+            while pid and guard < 8 do
+                guard = guard + 1
+                local p = C_Map.GetMapInfo(pid)
+                if not p then
+                    break
+                end
+                local n = lower(p.name or "")
+                if n == "eastern kingdoms" or n == "东部王国" then
+                    info.continent = "eastern_kingdoms"
+                    got = true
+                    break
+                end
+                if n == "kalimdor" or n == "卡利姆多" then
+                    info.continent = "kalimdor"
+                    got = true
+                    break
+                end
+                pid = p.parentMapID
+            end
+        end
+        -- Prefer the static pack's zone/zoneCN -> continent (e.g. 灰谷 / Ashenvale
+        -- is kalimdor). Do not rely only on C_Map parent map names.
+        local packC = ContinentFromPackName(info.zone)
+            or ContinentFromPackName(info.zoneCN)
+            or ContinentFromPackName(info.name)
+        if packC then
+            info.continent = packC
+            got = true
+        end
+        if got then
+            return info
         end
     end
-    if C_Map.GetMapWorldSize then
-        local w, h = C_Map.GetMapWorldSize(mapId)
-        if addon.Util and addon.Util.IsReadable and addon.Util.IsReadable(w) then
-            info.widthYards = w
-            info.heightYards = h
-        elseif type(w) == "number" and type(h) == "number" then
-            info.widthYards = w
-            info.heightYards = h
-        end
+    if mapId ~= nil and mapNameFallback[mapId] then
+        return mapNameFallback[mapId]
     end
-    -- Climb parents to guess continent when possible.
-    if C_Map.GetMapInfo and info.parent then
-        local pid = info.parent
-        local guard = 0
-        while pid and guard < 8 do
-            guard = guard + 1
-            local p = C_Map.GetMapInfo(pid)
-            if not p then
-                break
-            end
-            local n = lower(p.name or "")
-            if n == "eastern kingdoms" or n == "东部王国" then
-                info.continent = "eastern_kingdoms"
-                break
-            end
-            if n == "kalimdor" or n == "卡利姆多" then
-                info.continent = "kalimdor"
-                break
-            end
-            pid = p.parentMapID
-        end
-    end
-    -- Prefer the static pack's zone/zoneCN -> continent (e.g. 灰谷 / Ashenvale
-    -- is kalimdor). Do not rely only on C_Map parent map names.
-    local packC = ContinentFromPackName(info.zone)
-        or ContinentFromPackName(info.zoneCN)
-        or ContinentFromPackName(info.name)
-    if packC then
-        info.continent = packC
-    end
-    return info
+    return nil
 end
 
 local function IndexData()
@@ -396,6 +456,14 @@ local function IndexData()
         local n = pack.nodes[i]
         byId[n.id] = n
         local keys = { lower(n.zone), lower(n.zoneCN) }
+        local cz = CanonZoneName(n.zone)
+        local czCN = CanonZoneName(n.zoneCN)
+        if cz then
+            keys[#keys + 1] = cz
+        end
+        if czCN then
+            keys[#keys + 1] = czCN
+        end
         local k
         for k = 1, #keys do
             if keys[k] then
@@ -417,7 +485,7 @@ local function MapMatchesNode(resolved, node)
     for i = 1, #names do
         if names[i] then
             for j = 1, #targets do
-                if targets[j] and names[i] == targets[j] then
+                if targets[j] and ZoneNameEquals(names[i], targets[j]) then
                     return true
                 end
             end
@@ -433,6 +501,12 @@ local function NodesInMap(mapId, byZone, byId)
     if resolved then
         local keys = { lower(resolved.zone), lower(resolved.zoneCN), lower(resolved.name) }
         local k, i
+        for k = 1, 3 do
+            local canon = CanonZoneName(keys[k])
+            if canon then
+                keys[#keys + 1] = canon
+            end
+        end
         for k = 1, #keys do
             local list = keys[k] and byZone[keys[k]]
             if list then
@@ -499,19 +573,15 @@ local function IsHardAvoidNode(node, playerFaction, exceptionIds)
         if node.capital or node.kind == "flight" or node.guarded then
             return true
         end
-        if node.kind == "dock" or node.kind == "portal" then
-            -- guarded enemy docks/portals (e.g. Stormwind Harbor) are also blocked mid-route
-            if node.guarded or node.capital then
-                return true
-            end
+        -- guarded enemy docks/portals (e.g. Stormwind Harbor) are also blocked mid-route
+        if (node.kind == "dock" or node.kind == "portal") and (node.guarded or node.capital) then
+            return true
         end
     end
     if node.faction and node.faction ~= "neutral" and node.faction ~= playerFaction then
+        -- enemy flight points, capitals, and guarded non-dock outposts
         if node.kind == "flight" or node.capital or (node.guarded and node.kind ~= "dock") then
-            -- enemy flight points always hard-deleted unless destination exception
-            if node.kind == "flight" or node.capital or node.guarded then
-                return true
-            end
+            return true
         end
     end
     return false
@@ -698,15 +768,36 @@ local function AddEdge(graph, fromId, toId, edge)
     graph.adj[fromId][#graph.adj[fromId] + 1] = { to = toId, edge = edge }
 end
 
-local function TransportRankWeight(fromNode, toNode, resolvedFrom, resolvedTo)
+local function TransportRankWeight(fromNode, toNode, resolvedFrom, resolvedTo, mode)
     -- Internal ranking only; never copied to estSeconds.
     local x1, y1, x2, y2 = ToMap01(fromNode and fromNode.x), ToMap01(fromNode and fromNode.y), ToMap01(toNode and toNode.x), ToMap01(toNode and toNode.y)
-    if x1 and y1 and x2 and y2 and fromNode and toNode and fromNode.zone == toNode.zone then
+    if x1 and y1 and x2 and y2 and fromNode and toNode and ZoneNameEquals(fromNode.zone, toNode.zone) then
         local w, h = ZoneYards(resolvedFrom or resolvedTo or {})
         local yards = YardDistance01(x1, y1, x2, y2, w, h)
         return UNTIMED_BOARD + yards / UNTIMED_RANK_SPEED
     end
-    return UNTIMED_BOARD + 90
+    -- Cross-zone untimed rank: differentiate portal / tram / flight / boat
+    -- and land distance (ZoneHops). Do not invent travel seconds.
+    local hops = ZoneHops(fromNode and (fromNode.zone or fromNode.zoneCN), toNode and (toNode.zone or toNode.zoneCN))
+    local hopPart
+    if hops == nil then
+        hopPart = 90
+    elseif hops <= 0 then
+        hopPart = 20
+    else
+        hopPart = 30 + hops * 20
+    end
+    local modePart = 40
+    if mode == "portal" then
+        modePart = 0
+    elseif mode == "tram" then
+        modePart = 15
+    elseif mode == "flight" then
+        modePart = 30
+    elseif mode == "boat" or mode == "zeppelin" then
+        modePart = 55
+    end
+    return UNTIMED_BOARD + hopPart + modePart
 end
 
 local function MakeWalkEdge(fromPlace, toPlace, resolved, level, confidence)
@@ -816,11 +907,10 @@ local function MakeTransportEdge(fromNode, toNode, spec, mapFrom, mapTo, discove
     if est ~= nil then
         weight = est
     else
-        weight = TransportRankWeight(fromNode, toNode)
+        weight = TransportRankWeight(fromNode, toNode, Planner.ResolveMap(mapFrom), Planner.ResolveMap(mapTo), mode)
     end
-    if profile.transferPenalty and mode ~= "walk" and mode ~= "ride" then
-        weight = weight + profile.transferPenalty
-    end
+    -- transferPenalty is applied in Dijkstra on actual mode switches, not
+    -- on every transit hop (consecutive flights are one takeoff).
     if profile.boatPenalty and (mode == "boat" or mode == "zeppelin") then
         weight = weight + profile.boatPenalty
     end
@@ -844,6 +934,22 @@ local function MakeTransportEdge(fromNode, toNode, spec, mapFrom, mapTo, discove
     }
 end
 
+local CONTESTED_ZONE_CANON = {
+    ["stranglethorn vale"] = true,
+    ["hillsbrad foothills"] = true,
+    ["tanaris"] = true,
+    ["searing gorge"] = true,
+    ["eastern plaguelands"] = true,
+}
+
+local function IsContestedNode(node)
+    if not node then
+        return false
+    end
+    local c = CanonZoneName(node.zone) or CanonZoneName(node.zoneCN)
+    return c ~= nil and CONTESTED_ZONE_CANON[c] == true
+end
+
 local function ApplyHostileWeight(edge, toNode, playerFaction, profile, request)
     if not toNode then
         return
@@ -855,28 +961,27 @@ local function ApplyHostileWeight(edge, toNode, playerFaction, profile, request)
             penalty = penalty + profile.hostilePenalty
             AppendWarn(edge.warnings, "danger_zone", "这条备选尽量绕开敌对区域，但仍可能经过风险地带。")
         end
+        -- Soft contested / free-for-all hubs: only affect profile comparison
+        -- (avoid_hostile vs others). Do not invent automatic reroutes, and
+        -- do not relax hard-avoid of enemy capitals, flight points, or guards.
+        if IsContestedNode(toNode) then
+            penalty = penalty + math.floor(profile.hostilePenalty * 0.45)
+            AppendWarn(edge.warnings, "danger_zone", "这条备选尽量绕开争夺区或中立混战枢纽，但仍可能经过风险地带。")
+        end
     elseif soft then
         if toNode.faction and toNode.faction ~= "neutral" and toNode.faction ~= playerFaction then
             penalty = penalty + DEFAULT_SOFT_PVP
             AppendWarn(edge.warnings, "pvp_zone", "当前规则集或选项要求躲开敌对玩家，经过该区域有额外风险。")
+        end
+        if IsContestedNode(toNode) then
+            penalty = penalty + DEFAULT_SOFT_PVP
+            AppendWarn(edge.warnings, "pvp_zone", "当前规则集或选项要求躲开敌对玩家，经过该争夺区有额外风险。")
         end
     end
     edge._weight = (edge._weight or 0) + penalty
 end
 
 local CYCLE_ID = "loop:auberdine_menethil_southshore"
-
-local function BuildGraph(request, profile, pack, byId, byZone)
-    local graph = NewGraph()
-    local playerFaction = request.player.faction
-    local level = request.player.level or 1
-    local discovery = BuildDiscovery(request, byId)
-    local exceptionIds = {}
-    -- Origin and stop snaps may mark exceptions after placement.
-    graph.exceptionIds = exceptionIds
-    graph.discovery = discovery
-    return graph, discovery
-end
 
 -- Continue in same file: place points, fill edges, dijkstra, tsp, result.
 function Planner._DebugConstants()
@@ -957,6 +1062,8 @@ local function CopyLeg(leg, stayAboard, disembarkLabel)
         confidence = leg.confidence,
         requiresDiscovered = not not leg.requiresDiscovered,
         oneWay = not not leg.oneWay,
+        cycleId = leg.cycleId,
+        stayAboardHint = leg.stayAboardHint,
         warnings = w,
     }
     if stayAboard or leg.stayAboard then
@@ -976,17 +1083,95 @@ local function CopyLeg(leg, stayAboard, disembarkLabel)
     return out
 end
 
-local function Dijkstra(graph, src)
-    local dist, prev, prevEdge = {}, {}, {}
+local function IsGroundMode(mode)
+    return mode == nil or mode == "walk" or mode == "ride"
+end
+
+local function TransferExtra(prevEdge, nextEdge)
+    local penalty = (activeRouteProfile and activeRouteProfile.transferPenalty) or 0
+    if penalty <= 0 or not nextEdge then
+        return 0
+    end
+    if IsGroundMode(nextEdge.mode) then
+        return 0
+    end
+    if not prevEdge or IsGroundMode(prevEdge.mode) then
+        return penalty
+    end
+    if prevEdge.mode == "flight" and nextEdge.mode == "flight" then
+        return 0
+    end
+    if prevEdge.mode == "boat" and nextEdge.mode == "boat"
+        and prevEdge.stayAboardHint and nextEdge.stayAboardHint
+        and prevEdge.cycleId and prevEdge.cycleId == nextEdge.cycleId then
+        return 0
+    end
+    return penalty
+end
+
+local function StateKey(nodeId, coordless, mode, cycleId)
+    return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. tostring(mode or "") .. "\1" .. tostring(cycleId or "")
+end
+
+-- Unweighted reachability. Also forbids virtual -> coordless -> virtual
+-- pure walk chains (see ConnectVirtual).
+local function ReachableFrom(graph, src)
+    local reached = { [src] = true }
+    if not graph or not src then
+        return reached
+    end
+    local q, head = { { id = src, coordless = false } }, 1
     local seen = {}
-    dist[src] = 0
+    seen[src .. "\1" .. "0"] = true
+    while head <= #q do
+        local cur = q[head]
+        head = head + 1
+        local adj = graph.adj[cur.id] or {}
+        local i
+        for i = 1, #adj do
+            local item = adj[i]
+            local edge = item.edge
+            local nextCoordless = not not (edge and edge._coordlessWalk)
+            if not (cur.coordless and nextCoordless) then
+                local sk = item.to .. "\1" .. (nextCoordless and "1" or "0")
+                if not seen[sk] then
+                    seen[sk] = true
+                    reached[item.to] = true
+                    q[#q + 1] = { id = item.to, coordless = nextCoordless }
+                end
+            end
+        end
+    end
+    return reached
+end
+
+local function PathExists(graph, src, dest)
+    if not graph or not src or not dest then
+        return false
+    end
+    if src == dest then
+        return true
+    end
+    return ReachableFrom(graph, src)[dest] == true
+end
+
+-- State-augmented shortest path: transfer penalties apply on mode switches
+-- (consecutive flights are one takeoff), and coordless-walk chains are skipped.
+-- Returns dist[node] (best cost) and a reconstruct(dest) closure.
+local function Dijkstra(graph, src)
+    local distS, prevS, prevEdgeS, nodeOf = {}, {}, {}, {}
+    local seen = {}
+    local startKey = StateKey(src, false, nil, nil)
+    distS[startKey] = 0
+    nodeOf[startKey] = src
+    local dist, bestState = { [src] = 0 }, { [src] = startKey }
     while true do
         local best, bestD = nil, nil
-        local id, d
-        for id, d in pairs(dist) do
-            if not seen[id] then
+        local k, d
+        for k, d in pairs(distS) do
+            if not seen[k] then
                 if bestD == nil or d < bestD then
-                    best = id
+                    best = k
                     bestD = d
                 end
             end
@@ -995,48 +1180,65 @@ local function Dijkstra(graph, src)
             break
         end
         seen[best] = true
-        local adj = graph.adj[best] or {}
+        local bestNode = nodeOf[best]
+        if dist[bestNode] == nil or bestD < dist[bestNode] then
+            dist[bestNode] = bestD
+            bestState[bestNode] = best
+        end
+        local arrivedCoordless = false
+        local pref = tostring(bestNode) .. "\1"
+        if string.sub(best, 1, #pref) == pref then
+            arrivedCoordless = string.sub(best, #pref + 1, #pref + 1) == "1"
+        end
+        local prevEdge = prevEdgeS[best]
+        local adj = graph.adj[bestNode] or {}
         local i
         for i = 1, #adj do
             local item = adj[i]
-            local nd = bestD + (item.edge._weight or 0)
-            if dist[item.to] == nil or nd < dist[item.to] then
-                dist[item.to] = nd
-                prev[item.to] = best
-                prevEdge[item.to] = item.edge
+            local edge = item.edge or {}
+            local nextCoordless = not not edge._coordlessWalk
+            if not (arrivedCoordless and nextCoordless) then
+                local nd = bestD + (edge._weight or 0) + TransferExtra(prevEdge, edge)
+                local sk = StateKey(item.to, nextCoordless, edge.mode, edge.cycleId)
+                if distS[sk] == nil or nd < distS[sk] then
+                    distS[sk] = nd
+                    prevS[sk] = best
+                    prevEdgeS[sk] = edge
+                    nodeOf[sk] = item.to
+                end
             end
         end
     end
-    return dist, prev, prevEdge
+    local function reconstruct(dest)
+        if src == dest then
+            return {}, 0
+        end
+        local st = bestState[dest]
+        if not st or dist[dest] == nil then
+            return nil
+        end
+        local stack = {}
+        while st and st ~= startKey do
+            local e = prevEdgeS[st]
+            if not e then
+                return nil
+            end
+            stack[#stack + 1] = e
+            st = prevS[st]
+        end
+        if st ~= startKey then
+            return nil
+        end
+        local path = {}
+        local i
+        for i = #stack, 1, -1 do
+            path[#path + 1] = stack[i]
+        end
+        return path
+    end
+    return dist, reconstruct
 end
 
-local function Reconstruct(prev, prevEdge, src, dest)
-    if src == dest then
-        return {}, 0
-    end
-    if not prev[dest] then
-        return nil
-    end
-    local stack = {}
-    local cur = dest
-    while cur ~= src do
-        local e = prevEdge[cur]
-        if not e then
-            return nil
-        end
-        stack[#stack + 1] = e
-        cur = prev[cur]
-        if not cur then
-            return nil
-        end
-    end
-    local path = {}
-    local i
-    for i = #stack, 1, -1 do
-        path[#path + 1] = stack[i]
-    end
-    return path
-end
 
 local function PlacesWithin(a, b, eps)
     if not a or not b or a.mapId == nil or a.mapId ~= b.mapId then
@@ -1146,21 +1348,24 @@ local function StayAboardDisembarkLabel(path, startIndex)
 end
 
 local function FinalizeLegChain(path)
-    -- Mark stayAboard when two consecutive cycle-boat legs are used (skip an intermediate dock).
+    -- Consecutive same-cycle boats: the first leg keeps its boarding
+    -- instruction; stayAboard and "remain on board, get off at X" go on
+    -- the continuation legs. The path still visits every dock; no direct
+    -- Menethil <-> Auberdine sailing is invented.
     local legs = {}
     local i
     for i = 1, #path do
         local stay = false
         local disembarkLabel = nil
-        if i < #path then
-            local a, b = path[i], path[i + 1]
-            if a.stayAboardHint and b.stayAboardHint and a.mode == "boat" and b.mode == "boat" then
+        if i > 1 then
+            local a, b = path[i - 1], path[i]
+            if a.mode == "boat" and b.mode == "boat"
+                and a.stayAboardHint and b.stayAboardHint
+                and a.cycleId and a.cycleId == b.cycleId then
                 stay = true
                 disembarkLabel = StayAboardDisembarkLabel(path, i)
             end
         end
-        -- The continuation after a stay-aboard leg keeps its normal boarding
-        -- instruction; stayAboard is set only on the legs that say to remain.
         legs[i] = CopyLeg(path[i], stay, disembarkLabel)
     end
     Planner.ClarifyLocalTransitInstructions(legs)
@@ -1186,35 +1391,6 @@ local function LegsMetrics(legs)
         end
     end
     return (timed and total or nil), conf, warnings
-end
-
-local function Permute(list)
-    local out = {}
-    local n = #list
-    local used, acc = {}, {}
-    local function rec()
-        if #acc == n then
-            local c = {}
-            local i
-            for i = 1, n do
-                c[i] = acc[i]
-            end
-            out[#out + 1] = c
-            return
-        end
-        local i
-        for i = 1, n do
-            if not used[i] then
-                used[i] = true
-                acc[#acc + 1] = list[i]
-                rec()
-                acc[#acc] = nil
-                used[i] = false
-            end
-        end
-    end
-    rec()
-    return out
 end
 
 local function NearestNeighbor(ids, matrix, originKey)
@@ -1266,6 +1442,7 @@ end
 local function TwoOpt(order, matrix, originKey)
     local improved = true
     local guard = 0
+    local c0 = TourCost(order, matrix, originKey)
     while improved and guard < 80 do
         improved = false
         guard = guard + 1
@@ -1277,22 +1454,176 @@ local function TwoOpt(order, matrix, originKey)
                 for a = 1, i - 1 do
                     cand[#cand + 1] = order[a]
                 end
+                -- Reverse is valid but weak on asymmetric graphs; still
+                -- accepted only when TourCost improves.
                 for a = k, i, -1 do
                     cand[#cand + 1] = order[a]
                 end
                 for a = k + 1, #order do
                     cand[#cand + 1] = order[a]
                 end
-                local c0 = TourCost(order, matrix, originKey)
                 local c1 = TourCost(cand, matrix, originKey)
                 if c1 and c0 and c1 + 0.0001 < c0 then
                     order = cand
+                    c0 = c1
                     improved = true
                 end
             end
         end
     end
     return order
+end
+
+-- Or-opt: translate a 1-3 node segment without reversing directed edges.
+local function OrOpt(order, matrix, originKey)
+    local improved = true
+    local guard = 0
+    local c0 = TourCost(order, matrix, originKey)
+    while improved and guard < 80 do
+        improved = false
+        guard = guard + 1
+        local len, i, pos
+        for len = 1, 3 do
+            for i = 1, #order - len + 1 do
+                local mid, rest = {}, {}
+                local a
+                for a = 1, #order do
+                    if a >= i and a < i + len then
+                        mid[#mid + 1] = order[a]
+                    else
+                        rest[#rest + 1] = order[a]
+                    end
+                end
+                for pos = 1, #rest + 1 do
+                    if pos ~= i then
+                        local cand = {}
+                        for a = 1, pos - 1 do
+                            cand[#cand + 1] = rest[a]
+                        end
+                        for a = 1, #mid do
+                            cand[#cand + 1] = mid[a]
+                        end
+                        for a = pos, #rest do
+                            cand[#cand + 1] = rest[a]
+                        end
+                        local c1 = TourCost(cand, matrix, originKey)
+                        if c1 and c0 and c1 + 0.0001 < c0 then
+                            order = cand
+                            c0 = c1
+                            improved = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return order
+end
+
+-- Open-path Held-Karp: dp[mask][j] = min cost to visit mask ending at j.
+-- Zero permutations. Fine for n <= 12 as well (2^12 * n^2).
+local function HeldKarpTable(ids, matrix, originKey)
+    local n = #ids
+    local dp, parent = {}, {}
+    local function bitj(j)
+        return math.floor(2 ^ (j - 1))
+    end
+    local j, k, mask
+    for j = 1, n do
+        local cell = matrix[originKey] and matrix[originKey][ids[j]]
+        if cell then
+            local m = bitj(j)
+            dp[m] = dp[m] or {}
+            dp[m][j] = cell.cost
+        end
+    end
+    local full = math.floor(2 ^ n) - 1
+    for mask = 1, full do
+        for j = 1, n do
+            local bj = bitj(j)
+            if math.floor(mask / bj) % 2 == 1 then
+                local prev = mask - bj
+                if prev ~= 0 then
+                    for k = 1, n do
+                        if k ~= j and math.floor(prev / bitj(k)) % 2 == 1 then
+                            local cprev = dp[prev] and dp[prev][k]
+                            local cell = matrix[ids[k]] and matrix[ids[k]][ids[j]]
+                            if cprev and cell then
+                                local cand = cprev + cell.cost
+                                dp[mask] = dp[mask] or {}
+                                parent[mask] = parent[mask] or {}
+                                if dp[mask][j] == nil or cand < dp[mask][j] then
+                                    dp[mask][j] = cand
+                                    parent[mask][j] = k
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local function indexOf(id)
+        local i
+        for i = 1, n do
+            if ids[i] == id then
+                return i
+            end
+        end
+        return nil
+    end
+    local function maskOf(list)
+        local m, i = 0
+        for i = 1, #list do
+            local ix = indexOf(list[i])
+            if ix then
+                m = m + bitj(ix)
+            end
+        end
+        return m
+    end
+    local function bestForMask(mask)
+        if mask == 0 then
+            return {}, 0
+        end
+        local bestJ, bestC = nil, nil
+        for j = 1, n do
+            local c = dp[mask] and dp[mask][j]
+            if c and (bestC == nil or c < bestC) then
+                bestJ, bestC = j, c
+            end
+        end
+        if not bestJ then
+            return nil, nil
+        end
+        local acc, m, jj = {}, mask, bestJ
+        while m ~= 0 do
+            acc[#acc + 1] = ids[jj]
+            local pj = parent[m] and parent[m][jj]
+            m = m - bitj(jj)
+            jj = pj
+            if m ~= 0 and not jj then
+                return nil, nil
+            end
+        end
+        local order = {}
+        local i
+        for i = #acc, 1, -1 do
+            order[#order + 1] = acc[i]
+        end
+        return order, bestC
+    end
+    local order, cost = bestForMask(full)
+    return {
+        order = order,
+        cost = cost,
+        bestForMask = bestForMask,
+        maskOf = maskOf,
+        costOfList = function(list)
+            local _, c = bestForMask(maskOf(list))
+            return c
+        end,
+    }
 end
 
 local function ExactOrder(ids, matrix, originKey)
@@ -1306,21 +1637,13 @@ local function ExactOrder(ids, matrix, originKey)
         end
         return { ids[1] }, cell.cost
     end
-    local best, bestC = nil, nil
-    local perms = Permute(ids)
-    local p
-    for p = 1, #perms do
-        local c = TourCost(perms[p], matrix, originKey)
-        if c and (bestC == nil or c < bestC) then
-            bestC = c
-            best = perms[p]
-        end
-    end
-    if not best then
+    local hk = HeldKarpTable(ids, matrix, originKey)
+    if not hk or not hk.order then
         return nil
     end
-    return best, bestC
+    return hk.order, hk.cost
 end
+
 
 -- uiMapIDs taken from the current request's taxi snapshot, keyed by
 -- lowercased node name / nameCN. Only IDs already present on the
@@ -1337,12 +1660,14 @@ local function LearnSnapshotNodeMaps(request)
     for i = 1, #snap.nodes do
         local n = snap.nodes[i]
         local mid = n and (n.uiMapID or n.mapId)
-        if mid ~= nil then
-            if type(n.name) == "string" and n.name ~= "" then
-                snapshotMapByName[lower(n.name)] = mid
+        if mid ~= nil and not IsUnreliableTaxiFrameMapId(mid) then
+            local key = FlightNameKey(n.name)
+            if key then
+                snapshotMapByName[key] = mid
             end
-            if type(n.nameCN) == "string" and n.nameCN ~= "" then
-                snapshotMapByName[lower(n.nameCN)] = mid
+            key = FlightNameKey(n.nameCN)
+            if key then
+                snapshotMapByName[key] = mid
             end
         end
     end
@@ -1358,7 +1683,11 @@ local function ResolveNodeMapId(node)
     end
     -- Zone name is unbound: still fill mapId when the taxi snapshot
     -- already carries a uiMapID for this node. Do not invent one.
-    return snapshotMapByName[lower(node.name)] or snapshotMapByName[lower(node.nameCN)]
+    local key = FlightNameKey(node.name) or FlightNameKey(node.nameCN)
+    if key then
+        return snapshotMapByName[key]
+    end
+    return nil
 end
 
 -- Build graph edges after virtual points exist.
@@ -1409,7 +1738,7 @@ local function FillStaticEdges(graph, request, profile, pack, byId, exceptionIds
             for b = 1, #list do
                 if a ~= b then
                     local na, nb = list[a], list[b]
-                    local resolved = { widthYards = DEFAULT_ZONE_YARDS, heightYards = DEFAULT_ZONE_YARDS }
+                    local resolved = Planner.ResolveMap(mapOfNode[na.id])
                     local edge = MakeWalkEdge(PlaceFromNode(na, mapOfNode[na.id]), PlaceFromNode(nb, mapOfNode[nb.id]), resolved, level)
                     ApplyHostileWeight(edge, nb, playerFaction, profile, request)
                     AddEdge(graph, na.id, nb.id, edge)
@@ -1500,12 +1829,19 @@ local function ConnectVirtual(graph, virtId, place, resolved, level, pack, byId,
                     AddEdge(graph, virtId, n.id, e1)
                     AddEdge(graph, n.id, virtId, e2)
                 elseif not HasCoords(n) then
-                    -- Coord-less node (e.g. Darnassus portal): short untimed walk.
+                    -- Coord-less node (forgotten_coast, darnassus portal): untimed
+                    -- walk. Do not invent estSeconds. Raised internal weight, and
+                    -- Dijkstra refuses virtual -> coordless -> virtual walk chains.
                     local e1 = MakeWalkEdge(place, nPlace, res, level, "provisional")
                     local e2 = MakeWalkEdge(nPlace, place, res, level, "provisional")
-                    e1.estSeconds = e1.estSeconds or 30
-                    e2.estSeconds = e2.estSeconds or 30
-                    -- Still a coarse estimate for entering a city via portal endpoint.
+                    e1.estSeconds = nil
+                    e2.estSeconds = nil
+                    local speed = GroundSpeed(level)
+                    local raised = DEFAULT_ZONE_YARDS / speed
+                    e1._weight = math.max(e1._weight or 0, raised)
+                    e2._weight = math.max(e2._weight or 0, raised)
+                    e1._coordlessWalk = true
+                    e2._coordlessWalk = true
                     AddEdge(graph, virtId, n.id, e1)
                     AddEdge(graph, n.id, virtId, e2)
                 end
@@ -1572,17 +1908,6 @@ local function LandReach(contA, mapA, contB, mapB)
     end
     -- One or both continents unknown: do not treat as confirmed cross-ocean.
     return "unknown_continent"
-end
-
-local function PathExists(graph, src, dest)
-    if not graph or not src or not dest then
-        return false
-    end
-    if src == dest then
-        return true
-    end
-    local dist = Dijkstra(graph, src)
-    return dist[dest] ~= nil
 end
 
 local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBlocked, zones)
@@ -1673,6 +1998,12 @@ local ZONE_NAME_CANON = {
     ["冬泉谷"] = "winterspring",
     ["海加尔山"] = "mount hyjal",
     ["石爪山"] = "stonetalon mountains",
+    ["石爪山脉"] = "stonetalon mountains",
+    ["辛德拉"] = "shen'dralas",
+    ["shendralas"] = "shen'dralas",
+    ["shen'dralas"] = "shen'dralas",
+    ["泽风岛"] = "zephras isle",
+    ["zephras isle"] = "zephras isle",
     ["凄凉之地"] = "desolace",
     ["贫瘠之地"] = "the barrens",
     ["杜隆塔尔"] = "durotar",
@@ -1745,6 +2076,12 @@ local ZONE_ADJACENCY = {
     { "tanaris", "un'goro crater" },
     { "un'goro crater", "silithus" },
     { "feralas", "silithus" },
+    -- Shen'dralas (辛德拉) land entry: transport pack land:desolace__shendralas
+    -- notes a Blizzard path through the Valley of Bones south of Desolace,
+    -- between Mulgore and Desolace. No flight point; no unconfirmed neighbors
+    -- (e.g. Feralas) are added.
+    { "shen'dralas", "desolace" },
+    { "shen'dralas", "mulgore" },
     { "teldrassil", "darnassus" },
     -- Riverglades land neighbors, from the official Found Photos recap
     -- (https://news.blizzard.com/en-gb/article/24304071/world-of-warcraft-forever-found-photos-panel-recap):
@@ -1762,14 +2099,7 @@ local ZONE_ADJACENCY = {
 }
 
 local zoneAdjGraph = nil
-
-local function CanonZoneName(name)
-    if type(name) ~= "string" or name == "" then
-        return nil
-    end
-    local key = string.lower(name)
-    return ZONE_NAME_CANON[name] or ZONE_NAME_CANON[key] or key
-end
+zoneCanonLookup = ZONE_NAME_CANON
 
 local function EnsureZoneAdjGraph()
     if zoneAdjGraph then
@@ -1791,10 +2121,21 @@ local function EnsureZoneAdjGraph()
         a, b = ZONE_ADJACENCY[i][1], ZONE_ADJACENCY[i][2]
         link(a, b)
     end
+    -- Known islands with no recorded land adjacency still occupy a node
+    -- so ZoneHops to a mainland zone is nil (island), not "unknown zone".
+    -- Teldrassil/Darnassus are already in the graph (linked to each other
+    -- only). Zephras Isle has no land edges in the pack.
+    local isolated = { "zephras isle", "teldrassil", "darnassus" }
+    for i = 1, #isolated do
+        local c = CanonZoneName(isolated[i])
+        if c then
+            zoneAdjGraph[c] = zoneAdjGraph[c] or {}
+        end
+    end
     return zoneAdjGraph
 end
 
-local function ZoneHops(nameA, nameB)
+ZoneHops = function(nameA, nameB)
     local a, b = CanonZoneName(nameA), CanonZoneName(nameB)
     if not a or not b then
         return nil
@@ -1840,8 +2181,25 @@ local function ZoneNameOfPlace(place)
     return info.zone or info.name or info.zoneCN
 end
 
+local function ZonesAreLandIslands(nameA, nameB)
+    local a, b = CanonZoneName(nameA), CanonZoneName(nameB)
+    if not a or not b or a == b then
+        return false
+    end
+    local g = EnsureZoneAdjGraph()
+    -- Both zones are in the land graph (including isolated islands) but
+    -- have no recorded land path. Distinct from unknown / unlisted names,
+    -- which still use the conservative default hop count.
+    return g[a] ~= nil and g[b] ~= nil and ZoneHops(nameA, nameB) == nil
+end
+
 local function FeederZoneWidths(fromPlace, toNode)
-    local hops = ZoneHops(ZoneNameOfPlace(fromPlace), toNode and (toNode.zone or toNode.zoneCN))
+    local fromName = ZoneNameOfPlace(fromPlace)
+    local toName = toNode and (toNode.zone or toNode.zoneCN)
+    if ZonesAreLandIslands(fromName, toName) then
+        return nil
+    end
+    local hops = ZoneHops(fromName, toName)
     if hops == nil then
         hops = CROSS_ZONE_WALK_ZONES
     end
@@ -1905,14 +2263,6 @@ local function DistReachesOfficialTransit(graph, dist)
     return false
 end
 
--- Kept for tests / call sites: can this source already board official transit?
-local function ReachesOfficialTransit(graph, src)
-    if not graph or not graph.adj or not graph.adj[src] then
-        return false
-    end
-    return DistReachesOfficialTransit(graph, Dijkstra(graph, src))
-end
-
 -- Phase 2: connect virtuals to same-continent transit nodes that already
 -- have coordinates, so an inland player can reach a flight point or dock.
 -- Feeder cost is one zone for an adjacent/same-zone hop, then more for
@@ -1935,11 +2285,21 @@ local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profi
     end
     allVirts = allVirts or newVirts
     local reachedBy, onOfficial = {}, {}
+    local officialTransit = {}
+    local fromId, adj, ei
+    for fromId, adj in pairs(graph.adj or {}) do
+        for ei = 1, #adj do
+            if IsOfficialTransitMode(adj[ei].edge and adj[ei].edge.mode) then
+                officialTransit[fromId] = true
+                officialTransit[adj[ei].to] = true
+            end
+        end
+    end
     local i, u, ni
     for i = 1, #allVirts do
         local virt = allVirts[i]
         if virt and virt.id and graph.adj[virt.id] then
-            reachedBy[virt.id] = Dijkstra(graph, virt.id)
+            reachedBy[virt.id] = ReachableFrom(graph, virt.id)
         else
             reachedBy[virt.id] = {}
         end
@@ -1955,7 +2315,7 @@ local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profi
                 local n = pack.nodes[ni]
                 if IsTransitNode(n) and NodeUsable(n, request, playerFaction, exceptionIds)
                     and HasCoords(n) and not NodeOnPlaceMap(n, virt.place)
-                    and n.continent == vCont then
+                    and n.continent == vCont and officialTransit[n.id] then
                     if reached[n.id] ~= nil then
                         -- Already on this official (or earlier) path;
                         -- do not undercut it with a land shortcut.
@@ -1978,11 +2338,15 @@ local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profi
                             local nPlace = PlaceFromNode(n, nMap)
                             nPlace.label = n.nameCN or n.name or nPlace.label
                             local zones = FeederZoneWidths(virt.place, n)
+                            if zones == nil then
+                                -- Island pair: no land feeder.
+                            else
                             local e1 = MakeLandFallbackEdge(virt.place, nPlace, "same_continent", level, hostile, zones)
                             local e2 = MakeLandFallbackEdge(nPlace, virt.place, "same_continent", level, hostile, zones)
                             ApplyHostileWeight(e1, n, playerFaction, profile, request)
                             AddEdge(graph, virt.id, n.id, e1)
                             AddEdge(graph, n.id, virt.id, e2)
+                            end
                         end
                     end
                 end
@@ -2011,10 +2375,19 @@ local function AddDirectLandFallbacks(graph, newVirts, allVirts, level, hostileP
                 end
                 if not already then
                     local kind = LandReach(ContinentOfMap(a.place.mapId), a.place.mapId, ContinentOfMap(b.place.mapId), b.place.mapId)
-                    if kind == "same_continent" then
+                    if kind == "same_continent"
+                        and not ZonesAreLandIslands(ZoneNameOfPlace(a.place), ZoneNameOfPlace(b.place)) then
+                        local hops = ZoneHops(ZoneNameOfPlace(a.place), ZoneNameOfPlace(b.place))
+                        -- Floor stays at CROSS_ZONE_WALK_ZONES so a short hop
+                        -- cannot undercut feeder + official transit. Farther
+                        -- pairs grow with ZoneHops. Never copied to estSeconds.
+                        local zones = CROSS_ZONE_WALK_ZONES
+                        if hops ~= nil and hops > CROSS_ZONE_WALK_ZONES then
+                            zones = hops
+                        end
                         local hostile = hostilePair and hostilePair(a.id, b.id) or false
-                        AddEdge(graph, a.id, b.id, MakeLandFallbackEdge(a.place, b.place, kind, level, hostile, CROSS_ZONE_WALK_ZONES))
-                        AddEdge(graph, b.id, a.id, MakeLandFallbackEdge(b.place, a.place, kind, level, hostile, CROSS_ZONE_WALK_ZONES))
+                        AddEdge(graph, a.id, b.id, MakeLandFallbackEdge(a.place, b.place, kind, level, hostile, zones))
+                        AddEdge(graph, b.id, a.id, MakeLandFallbackEdge(b.place, a.place, kind, level, hostile, zones))
                     end
                 end
             end
@@ -2064,22 +2437,6 @@ end
 -- Test hook: player-visible unreachable copy. Does not change reason enums.
 function Planner.DescribeUnreachableForTest(origin, stops)
     return DescribeUnreachable(origin, stops)
-end
-
-local function CollectMissing(request)
-    local missing = {}
-    if not request.origin or request.origin.mapId == nil or request.origin.x == nil or request.origin.y == nil then
-        missing[#missing + 1] = "origin"
-    end
-    local i
-    local stops = request.stops or {}
-    for i = 1, #stops do
-        local s = stops[i]
-        if s.mapId == nil or s.x == nil or s.y == nil then
-            missing[#missing + 1] = s.id or ("stop#" .. i)
-        end
-    end
-    return missing
 end
 
 local function Stitch(order, matrix, originKey)
@@ -2172,7 +2529,7 @@ local function MapInfoMatchesZone(resolved, zone, zoneCN)
     for i = 1, #names do
         if names[i] then
             for j = 1, #targets do
-                if targets[j] and names[i] == targets[j] then
+                if targets[j] and ZoneNameEquals(names[i], targets[j]) then
                     return true
                 end
             end
@@ -2365,6 +2722,12 @@ local function OrderTour(matrix, originKey, stopIds)
         order = NearestNeighbor(stopIds, matrix, originKey)
         if order then
             order = TwoOpt(order, matrix, originKey)
+            order = OrOpt(order, matrix, originKey)
+        else
+            -- NN can get stuck on a sparse asymmetric graph even when a
+            -- tour exists. Held-Karp is used only as a feasibility fallback;
+            -- orderExact stays false for 9-12 per contract.
+            order = ExactOrder(stopIds, matrix, originKey)
         end
         orderExact = false
     end
@@ -2378,6 +2741,14 @@ local function OrderTour(matrix, originKey, stopIds)
     }
 end
 
+function Planner.SolveOrderForTest(ids, matrix, originKey)
+    return OrderTour(matrix, originKey, ids)
+end
+
+function Planner.HeldKarpForTest(ids, matrix, originKey)
+    return HeldKarpTable(ids, matrix, originKey)
+end
+
 local function SolveTour(graph, originKey, stopIds, n)
     local keys = { originKey }
     local si
@@ -2388,12 +2759,12 @@ local function SolveTour(graph, originKey, stopIds, n)
     local a, b
     for a = 1, #keys do
         local src = keys[a]
-        local dist, prev, prevEdge = Dijkstra(graph, src)
+        local dist, reconstruct = Dijkstra(graph, src)
         matrix[src] = {}
         for b = 1, #keys do
             local dest = keys[b]
             if src ~= dest then
-                local path = Reconstruct(prev, prevEdge, src, dest)
+                local path = reconstruct(dest)
                 if path then
                     matrix[src][dest] = { cost = dist[dest], path = path }
                 end
@@ -2535,6 +2906,7 @@ function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCo
     if not order or #order <= 1 then
         return detourStops
     end
+    local hk = matrix and HeldKarpTable(order, matrix, originKey) or nil
     for i = 1, #order do
         local rest = {}
         local j
@@ -2545,9 +2917,12 @@ function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCo
         end
         local extra, ratio, restCost
         if #rest > 0 and type(fullCost) == "number" and matrix then
-            local restTour = OrderTour(matrix, originKey, rest)
-            if restTour and type(restTour.cost) == "number" then
-                restCost = restTour.cost
+            restCost = hk and hk.costOfList(rest) or nil
+            if type(restCost) ~= "number" then
+                local restTour = OrderTour(matrix, originKey, rest)
+                restCost = restTour and restTour.cost or nil
+            end
+            if type(restCost) == "number" then
                 extra = fullCost - restCost
                 if restCost > 0 then
                     ratio = extra / restCost
@@ -2668,6 +3043,7 @@ local function AnnotateDetourFlags(segments, detourIds)
 end
 
 local function PlanOnce(request, profile)
+    activeRouteProfile = profile
     local pack, byId, byZone = IndexData()
     local rawStops = request.stops or {}
     local nAll = #rawStops
@@ -2714,12 +3090,18 @@ local function PlanOnce(request, profile)
     -- Mark static nodes very close to origin/stops in the same zone as exceptions (destinations).
     local function markExceptions(mapId, x, y)
         local nodes = NodesInMap(mapId, byZone, byId)
+        local place = { mapId = mapId, x = x, y = y }
         local i
         for i = 1, #nodes do
             local nd = nodes[i]
-            exceptionIds[nd.id] = true
+            if nd.capital == true then
+                exceptionIds[nd.id] = true
+            elseif HasCoords(nd) and PlacesWithin(place, PlaceFromNode(nd, mapId), LOCAL_TOWN_EPS) then
+                exceptionIds[nd.id] = true
+            end
         end
     end
+    Planner._lastExceptionIds = exceptionIds
     markExceptions(request.origin.mapId, request.origin.x, request.origin.y)
     local si
     for si = 1, n do
@@ -2763,10 +3145,11 @@ local function PlanOnce(request, profile)
     local preLandReach = {}
     local pi, pj
     for pi = 1, #virtPlaces do
+        local reached = ReachableFrom(graph, virtPlaces[pi].id)
         preLandReach[virtPlaces[pi].id] = {}
         for pj = 1, #virtPlaces do
             if pi ~= pj then
-                preLandReach[virtPlaces[pi].id][virtPlaces[pj].id] = PathExists(graph, virtPlaces[pi].id, virtPlaces[pj].id)
+                preLandReach[virtPlaces[pi].id][virtPlaces[pj].id] = reached[virtPlaces[pj].id] == true
             end
         end
     end
@@ -2801,12 +3184,14 @@ local function PlanOnce(request, profile)
                     ConnectVirtual(rg, s.id, PlaceFromStop(s), Planner.ResolveMap(s.mapId), level, pack, byId, byZone, relaxEx, playerFaction, profile, request, discovery)
                 end
                 FillStaticEdges(rg, request, profile, pack, byId, relaxEx, discovery, {})
+                AddSameMapVirtualWalks(rg, virtPlaces, virtPlaces, level)
                 for k = 1, #virtPlaces do
+                    local reached = ReachableFrom(rg, virtPlaces[k].id)
                     relaxedReach[virtPlaces[k].id] = {}
                     local m
                     for m = 1, #virtPlaces do
                         if k ~= m then
-                            relaxedReach[virtPlaces[k].id][virtPlaces[m].id] = PathExists(rg, virtPlaces[k].id, virtPlaces[m].id)
+                            relaxedReach[virtPlaces[k].id][virtPlaces[m].id] = reached[virtPlaces[m].id] == true
                         end
                     end
                 end
@@ -2819,30 +3204,76 @@ local function PlanOnce(request, profile)
     local without
     without, already = AugmentUntilRoutable(graph, virtPlaces, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already)
 
+    local function FirstPathMode(tour, fromKey)
+        local first = tour and tour.order and tour.order[1]
+        local cell = first and tour.matrix and tour.matrix[fromKey] and tour.matrix[fromKey][first]
+        local path = cell and cell.path
+        return path and path[1] and path[1].mode
+    end
+
+    -- Independent hearth branch: clean graph, bind is the search origin,
+    -- Phase 1-3 run on their own already table. Later stops cannot borrow
+    -- a bidirectional hearthbind shortcut on the without graph.
     local hearth = EvaluateHearth(request, byId, byZone)
+    local function PlanHearthBranch()
+        local hg = NewGraph()
+        local bindResolved = Planner.ResolveMap(hearth.place.mapId)
+        ConnectVirtual(hg, "hearthbind", hearth.place, bindResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
+        local hVirts = { { id = "hearthbind", place = hearth.place } }
+        local si
+        for si = 1, n do
+            local s = stops[si]
+            local place = PlaceFromStop(s)
+            ConnectVirtual(hg, s.id, place, Planner.ResolveMap(s.mapId), level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
+            hVirts[#hVirts + 1] = { id = s.id, place = place }
+        end
+        FillStaticEdges(hg, request, profile, pack, byId, exceptionIds, discovery, {})
+        AddSameMapVirtualWalks(hg, hVirts, hVirts, level)
+        local hAlready = { feeders = false, direct = false, sea = false }
+        local tour = select(1, AugmentUntilRoutable(hg, hVirts, hVirts, pack, byId, request, profile, exceptionIds, playerFaction, level, "hearthbind", stopIds, n, nil, hAlready))
+        if not tour or not tour.order or not tour.matrix then
+            return nil
+        end
+        local unknownCd = (hearth.cooldown == "unknown")
+        local hearthEdge = MakeHearthEdge(originPlace, hearth.place, hearth, unknownCd)
+        tour.matrix[originKey] = tour.matrix[originKey] or {}
+        local si2
+        for si2 = 1, n do
+            local dest = stopIds[si2]
+            local cell = tour.matrix["hearthbind"] and tour.matrix["hearthbind"][dest]
+            if cell then
+                local path = { hearthEdge }
+                local pi
+                for pi = 1, #(cell.path or {}) do
+                    path[#path + 1] = cell.path[pi]
+                end
+                tour.matrix[originKey][dest] = { cost = HEARTH_CAST_SECONDS + cell.cost, path = path }
+            end
+        end
+        local first = tour.order[1]
+        if not (tour.matrix[originKey] and tour.matrix[originKey][first]) then
+            return nil
+        end
+        tour.cost = HEARTH_CAST_SECONDS + (tour.cost or 0)
+        return tour
+    end
+
     local with = nil
     if hearth.usable then
-        local bindResolved = Planner.ResolveMap(hearth.place.mapId)
-        ConnectVirtual(graph, "hearthbind", hearth.place, bindResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
-        local unknownCd = (hearth.cooldown == "unknown")
-        local edge = MakeHearthEdge(originPlace, hearth.place, hearth, unknownCd)
-        AddEdge(graph, originKey, "hearthbind", edge)
-        local hearthVirt = { { id = "hearthbind", place = hearth.place } }
-        virtPlaces[#virtPlaces + 1] = hearthVirt[1]
-        AddSameMapVirtualWalks(graph, hearthVirt, virtPlaces, level)
-        with, already = AugmentUntilRoutable(graph, virtPlaces, hearthVirt, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, nil, already)
+        with = PlanHearthBranch()
     end
 
     if not without and not with then
         local why = DescribeUnreachable(request.origin, stops)
         local extraFail = {}
         AttachHearthWarnings(extraFail, hearth)
-        local r = emptyResult("infeasible", "no_path", why, n, { hearth = HearthSummary(hearth), warnings = extraFail })
+        local r = emptyResult("infeasible", "no_path", why, request._requestStopIds and #request._requestStopIds or n, { hearth = HearthSummary(hearth), warnings = extraFail, missingCoords = request._missingCoords or {}, requestStopIds = request._requestStopIds or allIds })
         return r
     end
 
     local chosen
-    if with and with.cost and (not without or without.cost == nil or (with.cost + 0.0001) < without.cost) then
+    if with and with.cost and (not without or without.cost == nil or (with.cost + 0.0001) < without.cost)
+        and FirstPathMode(with, originKey) == "hearth" then
         chosen = with
         hearth.used = true
         hearth.reason = nil
@@ -2859,12 +3290,17 @@ local function PlanOnce(request, profile)
     local extra = {}
     AttachHearthWarnings(extra, hearth)
     for si = 1, n do
+        local stopPlace = { mapId = stops[si].mapId, x = stops[si].x, y = stops[si].y }
         local nodes = NodesInMap(stops[si].mapId, byZone, byId)
         local j
         for j = 1, #nodes do
-            local w = DestinationWarning(nodes[j], playerFaction)
-            if w then
-                AppendWarn(extra, w.kind, w.text)
+            local nd = nodes[j]
+            local near = nd.capital == true or (HasCoords(nd) and PlacesWithin(stopPlace, PlaceFromNode(nd, stops[si].mapId), LOCAL_TOWN_EPS))
+            if near then
+                local w = DestinationWarning(nd, playerFaction)
+                if w then
+                    AppendWarn(extra, w.kind, w.text)
+                end
             end
         end
     end
@@ -2926,12 +3362,25 @@ local function TraitsFor(result)
     local modes, transfer = {}, 0
     local seen = {}
     local i, j
+    local prevTransit = nil
     for i = 1, #result.segments do
         local legs = result.segments[i].legs or {}
         for j = 1, #legs do
-            local m = legs[j].mode
+            local leg = legs[j]
+            local m = leg.mode
             if m ~= "walk" and m ~= "ride" then
-                transfer = transfer + 1
+                local merge = false
+                if prevTransit then
+                    if prevTransit.mode == "flight" and m == "flight" then
+                        merge = true
+                    elseif prevTransit.mode == "boat" and m == "boat" and (leg.stayAboard or prevTransit.stayAboard or (prevTransit.cycleId and prevTransit.cycleId == leg.cycleId)) then
+                        merge = true
+                    end
+                end
+                if not merge then
+                    transfer = transfer + 1
+                end
+                prevTransit = leg
                 if not seen[m] then
                     seen[m] = true
                     local label = ({ flight = "飞", boat = "船", zeppelin = "飞艇", tram = "地铁", portal = "传送门", hearth = "炉石" })[m] or m
@@ -2990,26 +3439,6 @@ local function Signature(result)
         parts[#parts + 1] = table.concat(ms, "-")
     end
     return table.concat(parts, "|")
-end
-
-local function TimeKey(result)
-    if result.totalEstSeconds ~= nil then
-        return result.totalEstSeconds
-    end
-    -- Prefer fewer untimed legs when seconds are missing.
-    local untimed, i, j = 0
-    for i = 1, #result.segments do
-        if result.segments[i].estSeconds == nil then
-            untimed = untimed + 1
-        end
-        local legs = result.segments[i].legs or {}
-        for j = 1, #legs do
-            if legs[j].estSeconds == nil and legs[j].mode ~= "walk" and legs[j].mode ~= "ride" then
-                untimed = untimed + 0
-            end
-        end
-    end
-    return 1000000 + untimed
 end
 
 local function MapSource(kind, source)
@@ -3201,40 +3630,35 @@ local PROGRESS_STATUS_LABEL = {
 }
 
 function Planner.DeriveProgress(result, playerPos)
-    -- Returns stops statuses and current segment index (1-based) from visitOrder + position.
+    -- Monotonic progress stored on the result: leaving stop 1 does not
+    -- bounce back, and standing at stop 3 does not mark 1 and 2 visited.
+    -- Display-only; does not move the player.
     local stops = {}
     if not result or not result.visitOrder then
         return stops, nil
     end
     local currentIdx = 1
     if result.status == "ok" and #result.visitOrder > 0 then
-        currentIdx = 1
+        local visited = result._progressVisited or 0
         if playerPos and playerPos.mapId and playerPos.x and playerPos.y then
-            local i
-            local firstUnreached = 1
-            for i = 1, #result.visitOrder do
-                -- Find the matching segment end place.
-                local seg = result.segments[i]
-                local reached = false
-                if seg then
-                    local last = seg.legs and seg.legs[#seg.legs]
-                    local p = last and last.to or nil
-                    if p and p.mapId == playerPos.mapId and p.x and p.y then
-                        local dx, dy = p.x - playerPos.x, p.y - playerPos.y
-                        if dx * dx + dy * dy <= ARRIVE_EPS_SQ then
-                            reached = true
-                        end
+            local nextIdx = visited + 1
+            if nextIdx <= #result.visitOrder then
+                local seg = result.segments and result.segments[nextIdx]
+                local last = seg and seg.legs and seg.legs[#seg.legs]
+                local p = last and last.to or nil
+                if p and p.mapId == playerPos.mapId and p.x and p.y then
+                    local dx, dy = p.x - playerPos.x, p.y - playerPos.y
+                    if dx * dx + dy * dy <= ARRIVE_EPS_SQ then
+                        visited = nextIdx
+                        result._progressVisited = visited
                     end
                 end
-                if reached then
-                    firstUnreached = i + 1
-                end
             end
-            if firstUnreached > #result.visitOrder then
-                currentIdx = #result.visitOrder
-            else
-                currentIdx = firstUnreached
-            end
+        end
+        if visited >= #result.visitOrder then
+            currentIdx = #result.visitOrder
+        else
+            currentIdx = visited + 1
         end
     end
     local i

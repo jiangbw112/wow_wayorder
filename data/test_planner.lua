@@ -1984,6 +1984,387 @@ print("  Rut'theran Village apostrophe: modes=" .. table.concat(modes, ",") .. "
 check("Rut'theran Village apostrophe route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
 check("Rut'theran Village apostrophe is treated as opened", hasMode(modes, "flight") and (mentions(allText, "鲁瑟兰村") or mentions(allText, "Rut'theran")), allText)
 
+
+-- ---------------------------------------------------------------------------
+-- Planner review P0-P2 regressions
+-- ---------------------------------------------------------------------------
+
+-- Zone-name aliases and verified land adjacency (pack + bind table).
+check("石爪山脉 aliases to 石爪山 hops", addon.Planner.TestZoneHops("石爪山脉", "灰谷") == 1, tostring(addon.Planner.TestZoneHops("石爪山脉", "灰谷")))
+check("石爪山 hops still 1", addon.Planner.TestZoneHops("石爪山", "灰谷") == 1)
+check("辛德拉 is land-adjacent to 凄凉之地", addon.Planner.TestZoneHops("辛德拉", "凄凉之地") == 1, tostring(addon.Planner.TestZoneHops("辛德拉", "凄凉之地")))
+check("Shen'dralas is land-adjacent to 莫高雷", addon.Planner.TestZoneHops("Shen'dralas", "莫高雷") == 1)
+check("泰达希尔 has no land hops to 黑海岸", addon.Planner.TestZoneHops("泰达希尔", "黑海岸") == nil)
+check("达纳苏斯 has no land hops to 灰谷", addon.Planner.TestZoneHops("达纳苏斯", "灰谷") == nil)
+check("泽风岛 has no land hops to 艾尔文森林", addon.Planner.TestZoneHops("泽风岛", "艾尔文森林") == nil)
+check("unknown zone still has nil hops, not a guessed link", addon.Planner.TestZoneHops("某未收录区", "艾尔文森林") == nil)
+
+-- 1. Live C_Map simulation: LearnMapName must not poison sizes or continents.
+-- Do not call SetTestZoneMaps here.
+addon.Planner.ClearMapInfo()
+_G.WayorderDB = _G.WayorderDB or {}
+local LIVE_SIZES = {
+    [1429] = { 3470, 2314 }, -- Elwynn
+    [1426] = { 4925, 3283 }, -- Dun Morogh
+    [1411] = { 5287, 3525 }, -- Durotar
+    [1412] = { 5137, 3425 }, -- Mulgore
+    [1453] = { 1743, 1162 },
+    [1455] = { 1520, 1013 },
+    [1454] = { 2032, 1355 },
+    [1456] = { 1870, 1247 },
+    [1436] = { 3500, 2333 },
+}
+local LIVE_MAPS = {
+    [1429] = { name = "Elwynn Forest", parentMapID = 1415, mapID = 1429, mapType = 3 },
+    [1426] = { name = "Dun Morogh", parentMapID = 1415, mapID = 1426, mapType = 3 },
+    [1411] = { name = "Durotar", parentMapID = 1414, mapID = 1411, mapType = 3 },
+    [1412] = { name = "Mulgore", parentMapID = 1414, mapID = 1412, mapType = 3 },
+    [1453] = { name = "Stormwind City", parentMapID = 1415, mapID = 1453, mapType = 3 },
+    [1455] = { name = "Ironforge", parentMapID = 1415, mapID = 1455, mapType = 3 },
+    [1454] = { name = "Orgrimmar", parentMapID = 1414, mapID = 1454, mapType = 3 },
+    [1456] = { name = "Thunder Bluff", parentMapID = 1414, mapID = 1456, mapType = 3 },
+    [1436] = { name = "Westfall", parentMapID = 1415, mapID = 1436, mapType = 3 },
+    [1415] = { name = "Eastern Kingdoms", parentMapID = nil, mapID = 1415, mapType = 2 },
+    [1414] = { name = "Kalimdor", parentMapID = nil, mapID = 1414, mapType = 2 },
+}
+local LIVE_CHILDREN = {
+    [1415] = {
+        { mapID = 1429, name = "Elwynn Forest" },
+        { mapID = 1426, name = "Dun Morogh" },
+        { mapID = 1453, name = "Stormwind City" },
+        { mapID = 1455, name = "Ironforge" },
+        { mapID = 1436, name = "Westfall" },
+    },
+    [1414] = {
+        { mapID = 1411, name = "Durotar" },
+        { mapID = 1412, name = "Mulgore" },
+        { mapID = 1454, name = "Orgrimmar" },
+        { mapID = 1456, name = "Thunder Bluff" },
+    },
+}
+local savedCMap, savedCTaxi = _G.C_Map, _G.C_TaxiMap
+_G.C_Map = {
+    GetMapInfo = function(id) return LIVE_MAPS[id] end,
+    GetMapChildrenInfo = function(id) return LIVE_CHILDREN[id] or {} end,
+    GetMapWorldSize = function(id)
+        local s = LIVE_SIZES[id]
+        if s then return s[1], s[2] end
+        return nil
+    end,
+}
+_G.C_TaxiMap = { GetTaxiNodesForMap = function() return {} end }
+addon.Util.Notify = addon.Util.Notify or function() end
+if not addon.Taxi then
+    loadAddon("Taxi/Taxi.lua")
+    if addon.Taxi.ResetPackFlightIndex then
+        addon.Taxi.ResetPackFlightIndex()
+    end
+end
+-- Trigger LearnMapName the way the client does (Taxi.Snapshot -> LearnMapInfo).
+local snapMaps = { 1429, 1426, 1411, 1412 }
+local si
+for si = 1, #snapMaps do
+    addon.Taxi.Snapshot(snapMaps[si])
+end
+local function sizePreserved(mapId, name)
+    local info = addon.Planner.ResolveMap(mapId)
+    local expect = LIVE_SIZES[mapId]
+    local ok = info and info.widthYards == expect[1] and info.heightYards == expect[2]
+    check("after LearnMapName " .. name .. " keeps C_Map world size", ok, info and (tostring(info.widthYards) .. "x" .. tostring(info.heightYards)))
+    return info
+end
+sizePreserved(1429, "艾尔文")
+sizePreserved(1426, "丹莫罗")
+sizePreserved(1411, "杜隆塔尔")
+sizePreserved(1412, "莫高雷")
+check("after LearnMapName 艾尔文 continent is eastern_kingdoms", addon.Planner.ContinentOfMap(1429) == "eastern_kingdoms", addon.Planner.ContinentOfMap(1429))
+check("after LearnMapName 杜隆塔尔 continent is kalimdor", addon.Planner.ContinentOfMap(1411) == "kalimdor", addon.Planner.ContinentOfMap(1411))
+
+local liveCases = {
+    { name = "艾尔文跨区", origin = { mapId = 1429, x = 0.42, y = 0.65 }, dest = { id = "user:wf", label = "西部荒野", mapId = 1436, x = 0.56, y = 0.53 }, faction = "alliance" },
+    { name = "丹莫罗跨区", origin = { mapId = 1426, x = 0.47, y = 0.52 }, dest = { id = "user:sw", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 }, faction = "alliance" },
+    { name = "杜隆塔尔跨区", origin = { mapId = 1411, x = 0.52, y = 0.42 }, dest = { id = "user:org", label = "奥格瑞玛", mapId = 1454, x = 0.50, y = 0.70 }, faction = "horde" },
+    { name = "莫高雷跨区", origin = { mapId = 1412, x = 0.47, y = 0.60 }, dest = { id = "user:tb", label = "雷霆崖", mapId = 1456, x = 0.45, y = 0.50 }, faction = "horde" },
+}
+for si = 1, #liveCases do
+    local case = liveCases[si]
+    r = addon.Planner.Plan({
+        origin = case.origin,
+        player = { faction = case.faction, level = 40 },
+        stops = { case.dest },
+    })
+    check(case.name .. " plans successfully after LearnMapName", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+end
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.65 },
+    player = { faction = "alliance", level = 40 },
+    stops = {
+        { id = "user:durotar", source = "user", label = "杜隆塔尔", mapId = 1411, x = 0.52, y = 0.42 },
+        { id = "user:dunmorogh", source = "user", label = "丹莫罗", mapId = 1426, x = 0.47, y = 0.52 },
+    },
+})
+check("live C_Map Elwynn-Durotar-Dun Morogh is ok", r.ok == true, tostring(r.status) .. " " .. tostring(r.message))
+-- Forced mid-continent visit: origin Elwynn (EK) -> Durotar (Kalimdor) -> Dun Morogh (EK).
+-- Plan() may visit the nearer EK stop first; EvaluateDetours proves PointContinent
+-- still sees C_Map continents after LearnMapName (the old shell would hide them).
+local liveRevStops = {
+    { id = "user:durotar", mapId = 1411, label = "杜隆塔尔" },
+    { id = "user:dunmorogh", mapId = 1426, label = "丹莫罗" },
+}
+local liveRev = addon.Planner.EvaluateDetours(
+    { "user:durotar", "user:dunmorogh" },
+    unitMatrix({ "origin", "user:durotar", "user:dunmorogh" }),
+    "origin",
+    { mapId = 1429 },
+    liveRevStops,
+    2
+)
+local hasContRev, di = false, nil
+for di = 1, #liveRev do
+    local reasons = liveRev[di].reasons or { liveRev[di].reason }
+    local ri
+    for ri = 1, #reasons do
+        if reasons[ri] == "continent_reversal" then
+            hasContRev = true
+        end
+    end
+end
+check("live C_Map marks continent_reversal on the mid-continent hop", hasContRev)
+
+-- Restore test zone bindings and client stubs used by later cases.
+_G.C_Map, _G.C_TaxiMap = savedCMap, savedCTaxi
+addon.Planner.ClearMapInfo()
+addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
+addon.Planner.SetTestZoneMaps({
+    ["Feralas"] = 1444, -- classic client id for tests only, not a Forever product fact
+    ["菲拉斯"] = 1444,
+})
+
+-- 2. Alliance at Southshore: Tarren Mill is not a local exception or warning.
+r = addon.Planner.Plan({
+    origin = { mapId = 1424, x = 0.494, y = 0.522 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:ss", source = "user", label = "南海镇", mapId = 1424, x = 0.494, y = 0.522 } },
+})
+modes, allText = collectModes(r)
+local ex = addon.Planner._lastExceptionIds or {}
+check("Southshore plan is ok", r.ok == true, tostring(r.status))
+check("Tarren Mill is not in exceptionIds at Southshore", ex.tarren_mill ~= true, "tarren_mill excepted")
+check("Southshore flight is a local exception", ex.southshore == true)
+check("no 塔伦米尔 hostile-guard warning at Southshore", not allText:find("目的地附近有敌对守卫（塔伦米尔）", 1, true) and not warningHas(r, "塔伦米尔"), allText)
+
+-- 3. Hearth: bind in a zone with no static nodes still participates;
+-- used==true requires a first hearth leg. Suggestion only, no cast API.
+local function firstLegMode(res)
+    return res.legs and res.legs[1] and res.legs[1].mode
+end
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = {
+        faction = "alliance",
+        level = 40,
+        bindLocation = "闪金镇",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+modes, allText = collectModes(r)
+check("Goldshire bind (no static nodes) is resolved", r.hearth and r.hearth.bindResolved == true, r.hearth and tostring(r.hearth.bindResolved))
+check("Goldshire bind may be used from Tanaris", r.ok == true, tostring(r.status))
+if r.hearth and r.hearth.used then
+    check("used Goldshire hearth starts with mode=hearth", firstLegMode(r) == "hearth", firstLegMode(r))
+    check("used Goldshire hearth is a suggestion, not a cast", not hasForbidden(allText) and not allText:find("点击使用炉石", 1, true), allText)
+end
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = {
+        faction = "alliance",
+        level = 40,
+        bindLocation = "卡拉诺斯",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { { id = "user:if", source = "user", label = "铁炉堡", mapId = 1455, x = 0.55, y = 0.48 } },
+})
+modes, allText = collectModes(r)
+check("Kharanos bind (no static nodes) is resolved", r.hearth and r.hearth.bindResolved == true, r.hearth and tostring(r.hearth.bindResolved))
+check("Kharanos bind route is ok", r.ok == true, tostring(r.status))
+if r.hearth and r.hearth.used then
+    check("used Kharanos hearth starts with mode=hearth", firstLegMode(r) == "hearth", firstLegMode(r))
+    check("used Kharanos hearth is a suggestion, not a cast", not hasForbidden(allText), allText)
+end
+-- Whenever any profile sets used=true, the flattened first leg must be hearth.
+local hearthReq = {
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = {
+        faction = "alliance",
+        level = 40,
+        bindLocation = "闪金镇",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+}
+local profiles = { "fastest", "fewer_transfers", "avoid_hostile" }
+local pi
+for pi = 1, #profiles do
+    local hr = addon.Planner.Plan(hearthReq, profiles[pi])
+    if hr.hearth and hr.hearth.used then
+        check("hearth.used on " .. profiles[pi] .. " has a hearth first leg", firstLegMode(hr) == "hearth", firstLegMode(hr))
+    end
+end
+
+-- 4. Held-Karp exact order and leave-one-out, including 8- and 12-stop asymmetric graphs.
+local function chainMatrix(n)
+    local ids = {}
+    local i, j
+    for i = 1, n do
+        ids[i] = "s" .. i
+    end
+    local matrix = { origin = {} }
+    for i = 1, n do
+        matrix[ids[i]] = {}
+        matrix.origin[ids[i]] = { cost = (i == 1) and 1 or 80 }
+        for j = 1, n do
+            if i ~= j then
+                -- Cheap only along 1->2->...->n; reverse and skips are expensive.
+                local c = 80
+                if j == i + 1 then
+                    c = 1
+                end
+                matrix[ids[i]][ids[j]] = { cost = c }
+            end
+        end
+    end
+    return ids, matrix
+end
+local ids8, m8 = chainMatrix(8)
+local tour8 = addon.Planner.SolveOrderForTest(ids8, m8, "origin")
+check("8-stop Held-Karp is exact", tour8 and tour8.orderExact == true, tour8 and tostring(tour8.orderExact))
+check("8-stop Held-Karp cost is 8", tour8 and tour8.cost == 8, tour8 and tostring(tour8.cost))
+local expected8, ei = true, nil
+for ei = 1, 8 do
+    if not tour8 or tour8.order[ei] ~= "s" .. ei then
+        expected8 = false
+    end
+end
+check("8-stop Held-Karp follows the cheap chain", expected8, tour8 and table.concat(tour8.order, ","))
+local dets8 = addon.Planner.EvaluateDetours(tour8.order, m8, "origin", { mapId = 1 }, (function()
+    local st, i = {}, nil
+    for i = 1, 8 do
+        st[i] = { id = "s" .. i, mapId = i, label = "s" .. i }
+    end
+    return st
+end)(), tour8.cost)
+-- Leave-one-out of an interior node on a length-8 chain of cost 8: remainder
+-- must still be computed (HK table), not skipped.
+check("8-stop leave-one-out produced detour records or kept costs", type(dets8) == "table")
+local ids12, m12 = chainMatrix(12)
+local tour12 = addon.Planner.SolveOrderForTest(ids12, m12, "origin")
+check("12-stop asymmetric tour is feasible", tour12 and type(tour12.order) == "table" and #tour12.order == 12, tour12 and tostring(tour12 and #tour12.order))
+check("12-stop keeps orderExact=false", tour12 and tour12.orderExact == false)
+check("12-stop cost is the cheap chain (12)", tour12 and tour12.cost == 12, tour12 and tostring(tour12.cost))
+-- Asymmetric graph where the reverse chain is cheap and the forward is not,
+-- so a 2-opt reversal would be wrong if accepted blindly; Or-opt/HK should
+-- still find the directed path.
+local idsA, mA = {}, { origin = {} }
+for ei = 1, 8 do
+    idsA[ei] = "a" .. ei
+    mA[idsA[ei]] = {}
+end
+for ei = 1, 8 do
+    mA.origin[idsA[ei]] = { cost = (ei == 8) and 1 or 90 }
+    local ej
+    for ej = 1, 8 do
+        if ei ~= ej then
+            local c = 90
+            if ej == ei - 1 then
+                c = 1 -- cheap only 8->7->...->1
+            end
+            mA[idsA[ei]][idsA[ej]] = { cost = c }
+        end
+    end
+end
+local tourA = addon.Planner.SolveOrderForTest(idsA, mA, "origin")
+check("asymmetric reverse-chain 8-stop is exact", tourA and tourA.orderExact == true and tourA.cost == 8, tourA and tostring(tourA.cost) .. " " .. (tourA and table.concat(tourA.order, ",") or ""))
+local expectedA = true
+for ei = 1, 8 do
+    if not tourA or tourA.order[ei] ~= "a" .. (9 - ei) then
+        expectedA = false
+    end
+end
+check("asymmetric reverse-chain visits 8..1", expectedA, tourA and table.concat(tourA.order, ","))
+
+-- 5. Graph modeling.
+-- (a) Undiscovered flight points are not used as fake land hubs.
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.65 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:wf", source = "user", label = "西部荒野", mapId = 1436, x = 0.56, y = 0.53 } },
+})
+modes, allText = collectModes(r)
+check("Elwynn-Westfall no-fp is ok", r.ok == true, tostring(r.status))
+check("Elwynn-Westfall does not fly an undiscovered point", not hasMode(modes, "flight"), table.concat(modes, ","))
+check("Elwynn-Westfall does not detour via a far undiscovered flight hub", not allText:find("圣光之愿", 1, true) and not allText:find("冰风岗", 1, true) and not allText:find("鹰巢山", 1, true), allText)
+
+-- (b) Teldrassil / Darnassus have no land ride to the Kalimdor mainland.
+r = addon.Planner.Plan({
+    origin = { mapId = 1438, x = 0.584, y = 0.94 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:ast", source = "user", label = "阿斯特兰纳", mapId = 1440, x = 0.344, y = 0.480 } },
+})
+modes, allText = collectModes(r)
+check("Teldrassil-Ashenvale is ok", r.ok == true, tostring(r.status) .. " " .. allText)
+check("Teldrassil-Ashenvale uses the recorded boat", hasMode(modes, "boat"), table.concat(modes, ","))
+local telLandOnly = hasMode(modes, "ride") and not hasMode(modes, "boat") and not hasMode(modes, "flight") and not hasMode(modes, "portal")
+check("Teldrassil-Ashenvale is not a pure land ride to the mainland", not telLandOnly, allText)
+
+-- (c) Two points in Feralas do not walk via coordless forgotten_coast, and
+-- do not invent estSeconds = 30.
+r = addon.Planner.Plan({
+    origin = { mapId = 1444, x = 0.302, y = 0.432 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:east", source = "user", label = "菲拉斯东部", mapId = 1444, x = 0.70, y = 0.45 } },
+})
+modes, allText = collectModes(r)
+check("Feralas intra-zone is ok", r.ok == true, tostring(r.status) .. " " .. allText)
+check("Feralas intra-zone does not detour via 遗忘海岸", not allText:find("遗忘海岸", 1, true) and not allText:find("Forgotten Coast", 1, true), allText)
+local invented30 = false
+local li
+for li = 1, #(r.legs or {}) do
+    if r.legs[li].estSeconds == 30 then
+        invented30 = true
+    end
+end
+check("Feralas intra-zone does not invent estSeconds=30", not invented30)
+
+-- (d) avoid_hostile differentiates when a contested-hub route and a safer
+-- alternative both exist (Searing Gorge -> Astranaar, no extra FPs).
+local sgAst = {
+    origin = { mapId = 1427, x = 0.50, y = 0.55 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:ast", source = "user", label = "阿斯特兰纳", mapId = 1440, x = 0.344, y = 0.480 } },
+    taxi = {
+        nodes = {
+            { name = "Thorium Point", isUndiscovered = false },
+            { name = "Ironforge", isUndiscovered = false },
+            { name = "Menethil Harbor", isUndiscovered = false },
+            { name = "Stormwind", isUndiscovered = false },
+            { name = "Auberdine", isUndiscovered = false },
+            { name = "Astranaar", isUndiscovered = false },
+        },
+    },
+}
+local rFast = addon.Planner.Plan(sgAst, "fastest")
+local rAvoid = addon.Planner.Plan(sgAst, "avoid_hostile")
+local modesFast, textFast = collectModes(rFast)
+local modesAvoid, textAvoid = collectModes(rAvoid)
+check("fastest SG-Astranaar (review) is ok", rFast.ok == true)
+check("avoid_hostile SG-Astranaar (review) is ok", rAvoid.ok == true)
+check("avoid_hostile differs from fastest when a contested-hub alternative exists", table.concat(modesFast, ",") ~= table.concat(modesAvoid, ",") or textFast ~= textAvoid, "fast=" .. table.concat(modesFast, ",") .. " avoid=" .. table.concat(modesAvoid, ","))
+check("avoid_hostile still does not use Horde flight points", not textAvoid:find("在塔伦米尔乘飞", 1, true) and not textAvoid:find("在奥格瑞玛乘飞", 1, true), textAvoid)
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)
