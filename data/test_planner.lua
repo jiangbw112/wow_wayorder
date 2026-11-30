@@ -2172,10 +2172,9 @@ r = addon.Planner.Plan({
 modes, allText = collectModes(r)
 check("Goldshire bind (no static nodes) is resolved", r.hearth and r.hearth.bindResolved == true, r.hearth and tostring(r.hearth.bindResolved))
 check("Goldshire bind may be used from Tanaris", r.ok == true, tostring(r.status))
-if r.hearth and r.hearth.used then
-    check("used Goldshire hearth starts with mode=hearth", firstLegMode(r) == "hearth", firstLegMode(r))
-    check("used Goldshire hearth is a suggestion, not a cast", not hasForbidden(allText) and not allText:find("点击使用炉石", 1, true), allText)
-end
+check("Goldshire hearth is used from Tanaris", r.hearth and r.hearth.used == true, r.hearth and tostring(r.hearth.used))
+check("used Goldshire hearth starts with mode=hearth", firstLegMode(r) == "hearth", firstLegMode(r))
+check("used Goldshire hearth is a suggestion, not a cast", not hasForbidden(allText) and not allText:find("点击使用炉石", 1, true), allText)
 r = addon.Planner.Plan({
     origin = { mapId = 1446, x = 0.51, y = 0.29 },
     player = {
@@ -2190,10 +2189,9 @@ r = addon.Planner.Plan({
 modes, allText = collectModes(r)
 check("Kharanos bind (no static nodes) is resolved", r.hearth and r.hearth.bindResolved == true, r.hearth and tostring(r.hearth.bindResolved))
 check("Kharanos bind route is ok", r.ok == true, tostring(r.status))
-if r.hearth and r.hearth.used then
-    check("used Kharanos hearth starts with mode=hearth", firstLegMode(r) == "hearth", firstLegMode(r))
-    check("used Kharanos hearth is a suggestion, not a cast", not hasForbidden(allText), allText)
-end
+check("Kharanos hearth is used from Tanaris", r.hearth and r.hearth.used == true, r.hearth and tostring(r.hearth.used))
+check("used Kharanos hearth starts with mode=hearth", firstLegMode(r) == "hearth", firstLegMode(r))
+check("used Kharanos hearth is a suggestion, not a cast", not hasForbidden(allText), allText)
 -- Whenever any profile sets used=true, the flattened first leg must be hearth.
 local hearthReq = {
     origin = { mapId = 1446, x = 0.51, y = 0.29 },
@@ -2210,9 +2208,8 @@ local profiles = { "fastest", "fewer_transfers", "avoid_hostile" }
 local pi
 for pi = 1, #profiles do
     local hr = addon.Planner.Plan(hearthReq, profiles[pi])
-    if hr.hearth and hr.hearth.used then
-        check("hearth.used on " .. profiles[pi] .. " has a hearth first leg", firstLegMode(hr) == "hearth", firstLegMode(hr))
-    end
+    check("hearth.used on " .. profiles[pi] .. " is true", hr.hearth and hr.hearth.used == true, hr.hearth and tostring(hr.hearth.used))
+    check("hearth.used on " .. profiles[pi] .. " has a hearth first leg", firstLegMode(hr) == "hearth", firstLegMode(hr))
 end
 
 -- 4. Held-Karp exact order and leave-one-out, including 8- and 12-stop asymmetric graphs.
@@ -2362,8 +2359,278 @@ local modesFast, textFast = collectModes(rFast)
 local modesAvoid, textAvoid = collectModes(rAvoid)
 check("fastest SG-Astranaar (review) is ok", rFast.ok == true)
 check("avoid_hostile SG-Astranaar (review) is ok", rAvoid.ok == true)
-check("avoid_hostile differs from fastest when a contested-hub alternative exists", table.concat(modesFast, ",") ~= table.concat(modesAvoid, ",") or textFast ~= textAvoid, "fast=" .. table.concat(modesFast, ",") .. " avoid=" .. table.concat(modesAvoid, ","))
 check("avoid_hostile still does not use Horde flight points", not textAvoid:find("在塔伦米尔乘飞", 1, true) and not textAvoid:find("在奥格瑞玛乘飞", 1, true), textAvoid)
+-- After tram is ranked as a shortcut (not inflated by 8 overland hops),
+-- fastest from Searing Gorge also takes Ironforge tram + Stormwind boat,
+-- so that pair no longer differs in modes. Differentiation is retargeted
+-- to Menethil → Astranaar, where the contested cycle boat via Southshore
+-- is genuinely faster, and avoid_hostile goes via the tram instead.
+local menAst = {
+    origin = { mapId = 1437, x = 0.094, y = 0.596 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:ast", source = "user", label = "阿斯特兰纳", mapId = 1440, x = 0.344, y = 0.480 } },
+    taxi = {
+        nodes = {
+            { name = "Ironforge", isUndiscovered = false },
+            { name = "Menethil Harbor", isUndiscovered = false },
+            { name = "Stormwind", isUndiscovered = false },
+            { name = "Auberdine", isUndiscovered = false },
+            { name = "Astranaar", isUndiscovered = false },
+        },
+    },
+}
+rFast = addon.Planner.Plan(menAst, "fastest")
+rAvoid = addon.Planner.Plan(menAst, "avoid_hostile")
+modesFast, textFast = collectModes(rFast)
+modesAvoid, textAvoid = collectModes(rAvoid)
+check("fastest Menethil-Astranaar is ok", rFast.ok == true)
+check("avoid_hostile Menethil-Astranaar is ok", rAvoid.ok == true)
+check("fastest Menethil-Astranaar uses the Hillsbrad cycle boat", hasMode(modesFast, "boat") and (textFast:find("南海镇", 1, true) or textFast:find("留在船上", 1, true)), textFast)
+check("avoid_hostile Menethil-Astranaar uses the Deeprun Tram instead of the Hillsbrad cycle", hasMode(modesAvoid, "tram") and not textAvoid:find("南海镇", 1, true), "fast=" .. table.concat(modesFast, ",") .. " avoid=" .. table.concat(modesAvoid, ",") .. " " .. textAvoid)
+check("avoid_hostile differs from fastest when a contested-hub alternative exists", table.concat(modesFast, ",") ~= table.concat(modesAvoid, ",") or textFast ~= textAvoid, "fast=" .. table.concat(modesFast, ",") .. " avoid=" .. table.concat(modesAvoid, ","))
+check("avoid_hostile Menethil-Astranaar still does not use Horde flight points", not textAvoid:find("在塔伦米尔乘飞", 1, true) and not textAvoid:find("在奥格瑞玛乘飞", 1, true), textAvoid)
+
+-- ---------------------------------------------------------------------------
+-- Round-2 follow-up regressions (no invented docks, seconds, or product ids).
+-- ---------------------------------------------------------------------------
+
+local function traitTransferCount(traits)
+    local i
+    for i = 1, #(traits or {}) do
+        local n = tostring(traits[i]):match("^换乘 (%d+) 次$")
+        if n then
+            return tonumber(n)
+        end
+    end
+    return nil
+end
+
+local function flightLegHasMap(res, mapId)
+    local i
+    for i = 1, #(res.legs or {}) do
+        local leg = res.legs[i]
+        if leg.mode == "flight" then
+            local fm = leg.from and leg.from.mapId
+            local tm = leg.to and leg.to.mapId
+            if fm == mapId or tm == mapId then
+                return true, fm, tm
+            end
+        end
+    end
+    return false
+end
+
+-- 1. CN-only taxi snapshot fills uiMapID 1422 via nameCN after zone names
+-- are unbound. 1422 is the existing Western Plaguelands test binding, not
+-- a new product id. Snapshot uses Current/Reachable plus isUndiscovered=false.
+local savedZoneDB = nil
+if _G.WayorderDB then
+    savedZoneDB = WayorderDB.mapIdByZoneName
+end
+_G.WayorderDB = _G.WayorderDB or {}
+WayorderDB.mapIdByZoneName = {}
+addon.Planner.ClearMapInfo()
+local mapsNoWPL = {}
+local zk, zv
+for zk, zv in pairs(TEST_ZONE_MAPS) do
+    if zk ~= "Western Plaguelands" and zk ~= "西瘟疫之地" then
+        mapsNoWPL[zk] = zv
+    end
+end
+addon.Planner.SetTestZoneMaps(mapsNoWPL)
+addon.Planner.SetTestZoneMaps({
+    ["Feralas"] = 1444,
+    ["菲拉斯"] = 1444,
+})
+-- Keep continent for 1422 so the tour is routable, but do not bind the
+-- zone name; mapId must come from the CN snapshot.
+addon.Planner.SetMapInfo(1422, { mapId = 1422, continent = "eastern_kingdoms" })
+r = addon.Planner.Plan({
+    origin = { mapId = 1422, x = 0.428, y = 0.85 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:hinterlands", source = "user", label = "辛特兰", mapId = 1425, x = 0.30, y = 0.50 } },
+    taxi = {
+        nodes = {
+            { name = "冰风岗，西瘟疫之地", uiMapID = 1422, isUndiscovered = false, state = "Current" },
+            { name = "鹰巢山，辛特兰", uiMapID = 1425, isUndiscovered = false, state = "Reachable" },
+        },
+    },
+})
+modes, allText = collectModes(r)
+local has1422, from1422, to1422 = flightLegHasMap(r, 1422)
+check("CN-only snapshot Chillwind-Hinterlands is ok and flies", r.ok == true and hasMode(modes, "flight"), tostring(r.status) .. " " .. table.concat(modes, ",") .. " " .. allText)
+check("CN-only snapshot fills flight mapId 1422", has1422 == true, "from=" .. tostring(from1422) .. " to=" .. tostring(to1422))
+addon.Planner.ClearMapInfo()
+addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
+addon.Planner.SetTestZoneMaps({
+    ["Feralas"] = 1444,
+    ["菲拉斯"] = 1444,
+})
+WayorderDB.mapIdByZoneName = savedZoneDB or {}
+
+-- 2. PointContinent fallback: SetMapInfo / LearnMapName without continent.
+addon.Planner.ClearMapInfo()
+-- Use pack-known zone names so ContinentOfMap can recover the continent
+-- from the transport pack when SetMapInfo omits the continent field.
+-- Elwynn Forest has no static pack node, so Stormwind City / Ironforge
+-- are used as the EK endpoints.
+addon.Planner.SetMapInfo(1453, { zone = "Stormwind City" })
+addon.Planner.SetMapInfo(1440, { zone = "Ashenvale" })
+addon.Planner.SetMapInfo(1455, { zone = "Ironforge" })
+check("SetMapInfo(Ashenvale) has no explicit continent field", addon.Planner.ResolveMap(1440) and addon.Planner.ResolveMap(1440).continent == nil)
+check("ContinentOfMap still resolves Ashenvale as kalimdor", addon.Planner.ContinentOfMap(1440) == "kalimdor", addon.Planner.ContinentOfMap(1440))
+local fallbackStops = {
+    { id = "user:ashenvale", mapId = 1440, label = "灰谷" },
+    { id = "user:ironforge", mapId = 1455, label = "铁炉堡" },
+}
+local fallbackRev = addon.Planner.EvaluateDetours(
+    { "user:ashenvale", "user:ironforge" },
+    unitMatrix({ "origin", "user:ashenvale", "user:ironforge" }),
+    "origin",
+    { mapId = 1453 },
+    fallbackStops,
+    2
+)
+local hasFallbackRev, fi = false, nil
+for fi = 1, #fallbackRev do
+    local reasons = fallbackRev[fi].reasons or { fallbackRev[fi].reason }
+    local ri
+    for ri = 1, #reasons do
+        if reasons[ri] == "continent_reversal" then
+            hasFallbackRev = true
+        end
+    end
+end
+check("SetMapInfo without continent still marks continent_reversal", hasFallbackRev)
+addon.Planner.ClearMapInfo()
+addon.Planner.LearnMapName(1453, "Stormwind City")
+addon.Planner.LearnMapName(1440, "Ashenvale")
+addon.Planner.LearnMapName(1455, "Ironforge")
+local nameFbRev = addon.Planner.EvaluateDetours(
+    { "user:ashenvale", "user:ironforge" },
+    unitMatrix({ "origin", "user:ashenvale", "user:ironforge" }),
+    "origin",
+    { mapId = 1453 },
+    fallbackStops,
+    2
+)
+local hasNameFbRev = false
+for fi = 1, #nameFbRev do
+    local reasons = nameFbRev[fi].reasons or { nameFbRev[fi].reason }
+    local ri
+    for ri = 1, #reasons do
+        if reasons[ri] == "continent_reversal" then
+            hasNameFbRev = true
+        end
+    end
+end
+check("mapNameFallback still marks continent_reversal", hasNameFbRev)
+addon.Planner.ClearMapInfo()
+addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
+addon.Planner.SetTestZoneMaps({
+    ["Feralas"] = 1444,
+    ["菲拉斯"] = 1444,
+})
+
+-- 3. TraitsFor transfer counting.
+local function transferOf(result)
+    return traitTransferCount(addon.Planner.TraitsForTest(result))
+end
+check("TraitsFor: walk between two flights counts as 2 transfers", transferOf({
+    segments = {
+        { legs = { { mode = "flight" }, { mode = "walk" }, { mode = "flight" } } },
+    },
+    orderExact = true,
+}) == 2)
+check("TraitsFor: flights in two segments count as 2 transfers", transferOf({
+    segments = {
+        { legs = { { mode = "flight" } } },
+        { legs = { { mode = "flight" } } },
+    },
+    orderExact = true,
+}) == 2)
+check("TraitsFor: consecutive same-stop flights count as 1 transfer", transferOf({
+    segments = {
+        { legs = { { mode = "flight" }, { mode = "flight" }, { mode = "flight" } } },
+    },
+    orderExact = true,
+}) == 1)
+local cycleId = "loop:auberdine_menethil_southshore"
+check("TraitsFor: stayAboard merges, following regular boat does not", transferOf({
+    segments = {
+        { legs = {
+            { mode = "boat", cycleId = cycleId, stayAboard = false },
+            { mode = "boat", cycleId = cycleId, stayAboard = true },
+            { mode = "boat", stayAboard = false },
+        } },
+    },
+    orderExact = true,
+}) == 2)
+
+-- 5. Phase 3 land-cost monotonicity and tram ranking (internal weights only).
+check("Stormwind-Ironforge land hops are 7", addon.Planner.TestZoneHops("暴风城", "铁炉堡") == 7, tostring(addon.Planner.TestZoneHops("暴风城", "铁炉堡")))
+local feeder3 = addon.Planner.FeederZoneWidthsForHopsForTest(3)
+local direct4 = addon.Planner.DirectLandZoneWidthsForTest(4)
+local direct5 = addon.Planner.DirectLandZoneWidthsForTest(5)
+check("3-hop feeder widths are 5", feeder3 == 5, tostring(feeder3))
+check("4-hop direct land is not cheaper than 3-hop feeder", direct4 > feeder3, "direct4=" .. tostring(direct4) .. " feeder3=" .. tostring(feeder3))
+check("5-hop direct land is not cheaper than 3-hop feeder", direct5 > feeder3, "direct5=" .. tostring(direct5) .. " feeder3=" .. tostring(feeder3))
+local tramW = addon.Planner.TransportRankWeightForTest(
+    { zone = "Stormwind City", zoneCN = "暴风城" },
+    { zone = "Ironforge", zoneCN = "铁炉堡" },
+    "tram"
+)
+local boatW = addon.Planner.TransportRankWeightForTest(
+    { zone = "Wetlands", zoneCN = "湿地" },
+    { zone = "Darkshore", zoneCN = "黑海岸" },
+    "boat"
+)
+check("Deeprun Tram rank is below a transoceanic boat", type(tramW) == "number" and type(boatW) == "number" and tramW < boatW, "tram=" .. tostring(tramW) .. " boat=" .. tostring(boatW))
+
+-- 9. Hearth branch exceptions omit the original hostile origin.
+r = addon.Planner.Plan({
+    origin = { mapId = 1454, x = 0.48, y = 0.64 },
+    player = {
+        faction = "alliance",
+        level = 40,
+        bindLocation = "闪金镇",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+local mainEx = addon.Planner._lastExceptionIds or {}
+local hearthEx = addon.Planner._lastHearthExceptionIds or {}
+check("Alliance leaving Orgrimmar excepts it on the without graph", mainEx.orgrimmar == true)
+check("hearth branch does not except origin Orgrimmar", hearthEx.orgrimmar ~= true, "orgrimmar still excepted on hearth branch")
+check("hearth branch still excepts destination Stormwind", hearthEx.stormwind == true)
+
+-- 6. DeriveProgress: same-coordinate multi-stop and final visited state.
+local samePoint = {
+    status = "ok",
+    visitOrder = { "task-a", "task-b" },
+    segments = {
+        { legs = { { to = { mapId = 1453, x = 0.50, y = 0.60 } } } },
+        { legs = { { to = { mapId = 1453, x = 0.50, y = 0.60 } } } },
+    },
+}
+local progStops, progIdx, progSeg = addon.Planner.DeriveProgress(samePoint, { mapId = 1453, x = 0.50, y = 0.60 })
+check("same-coordinate two stops advance together", progStops[1] and progStops[1].status == "visited" and progStops[2] and progStops[2].status == "visited", progStops[1] and (progStops[1].status .. "," .. tostring(progStops[2] and progStops[2].status)))
+check("all-arrived last stop is visited, not current", progStops[2].status == "visited")
+check("all-arrived currentSegment stays on the last segment", progSeg == samePoint.segments[2])
+local lastOnly = {
+    status = "ok",
+    visitOrder = { "one", "two" },
+    segments = {
+        { legs = { { to = { mapId = 1, x = 0.10, y = 0.10 } } } },
+        { legs = { { to = { mapId = 1, x = 0.80, y = 0.80 } } } },
+    },
+}
+progStops, progIdx, progSeg = addon.Planner.DeriveProgress(lastOnly, { mapId = 1, x = 0.10, y = 0.10 })
+check("arriving at first of two leaves last current", progStops[1].status == "visited" and progStops[2].status == "current")
+progStops, progIdx, progSeg = addon.Planner.DeriveProgress(lastOnly, { mapId = 1, x = 0.80, y = 0.80 })
+check("arriving at last stop marks it visited", progStops[1].status == "visited" and progStops[2].status == "visited")
+check("arriving at last stop keeps last segment for display", progSeg == lastOnly.segments[2])
 
 print("----")
 if failed > 0 then

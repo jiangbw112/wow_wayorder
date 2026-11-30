@@ -53,8 +53,8 @@ local mapNameFallback = {}
 local discoveredNameOverride = nil -- set of node ids for tests
 -- Filled when the adjacency table is loaded; used earlier for pack name aliases.
 local zoneCanonLookup = nil
-local activeRouteProfile = nil
 local ZoneHops
+local ResolveNodeMapId
 
 local function CanonZoneName(name)
     if type(name) ~= "string" or name == "" then
@@ -519,6 +519,17 @@ local function NodesInMap(mapId, byZone, byId)
             end
         end
     end
+    -- If zone names are unbound, still include static nodes whose uiMapID
+    -- was already filled from the taxi snapshot (do not invent ids).
+    if mapId ~= nil and byId then
+        local id, n
+        for id, n in pairs(byId) do
+            if n and not seen[n.id] and ResolveNodeMapId(n) == mapId then
+                seen[n.id] = true
+                out[#out + 1] = n
+            end
+        end
+    end
     return out, resolved
 end
 
@@ -779,8 +790,14 @@ local function TransportRankWeight(fromNode, toNode, resolvedFrom, resolvedTo, m
     -- Cross-zone untimed rank: differentiate portal / tram / flight / boat
     -- and land distance (ZoneHops). Do not invent travel seconds.
     local hops = ZoneHops(fromNode and (fromNode.zone or fromNode.zoneCN), toNode and (toNode.zone or toNode.zoneCN))
+    -- portal / tram are direct shortcuts; do not inflate them with overland
+    -- ZoneHops (Stormwind↔Ironforge is 8 land hops). Internal rank only.
     local hopPart
-    if hops == nil then
+    if mode == "portal" then
+        hopPart = 0
+    elseif mode == "tram" then
+        hopPart = 25
+    elseif hops == nil then
         hopPart = 90
     elseif hops <= 0 then
         hopPart = 20
@@ -1087,8 +1104,8 @@ local function IsGroundMode(mode)
     return mode == nil or mode == "walk" or mode == "ride"
 end
 
-local function TransferExtra(prevEdge, nextEdge)
-    local penalty = (activeRouteProfile and activeRouteProfile.transferPenalty) or 0
+local function TransferExtra(prevEdge, nextEdge, transferPenalty)
+    local penalty = transferPenalty or 0
     if penalty <= 0 or not nextEdge then
         return 0
     end
@@ -1109,7 +1126,12 @@ local function TransferExtra(prevEdge, nextEdge)
     return penalty
 end
 
-local function StateKey(nodeId, coordless, mode, cycleId)
+local function StateKey(nodeId, coordless, mode, cycleId, transferPenalty)
+    if (transferPenalty or 0) <= 0 then
+        -- fastest / avoid_hostile: no transfer cost, so do not split state
+        -- by mode or cycleId.
+        return tostring(nodeId) .. "\1" .. (coordless and "1" or "0")
+    end
     return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. tostring(mode or "") .. "\1" .. tostring(cycleId or "")
 end
 
@@ -1158,12 +1180,14 @@ end
 -- State-augmented shortest path: transfer penalties apply on mode switches
 -- (consecutive flights are one takeoff), and coordless-walk chains are skipped.
 -- Returns dist[node] (best cost) and a reconstruct(dest) closure.
-local function Dijkstra(graph, src)
-    local distS, prevS, prevEdgeS, nodeOf = {}, {}, {}, {}
+local function Dijkstra(graph, src, transferPenalty)
+    transferPenalty = transferPenalty or 0
+    local distS, prevS, prevEdgeS, nodeOf, coordlessOf = {}, {}, {}, {}, {}
     local seen = {}
-    local startKey = StateKey(src, false, nil, nil)
+    local startKey = StateKey(src, false, nil, nil, transferPenalty)
     distS[startKey] = 0
     nodeOf[startKey] = src
+    coordlessOf[startKey] = false
     local dist, bestState = { [src] = 0 }, { [src] = startKey }
     while true do
         local best, bestD = nil, nil
@@ -1185,11 +1209,7 @@ local function Dijkstra(graph, src)
             dist[bestNode] = bestD
             bestState[bestNode] = best
         end
-        local arrivedCoordless = false
-        local pref = tostring(bestNode) .. "\1"
-        if string.sub(best, 1, #pref) == pref then
-            arrivedCoordless = string.sub(best, #pref + 1, #pref + 1) == "1"
-        end
+        local arrivedCoordless = not not coordlessOf[best]
         local prevEdge = prevEdgeS[best]
         local adj = graph.adj[bestNode] or {}
         local i
@@ -1198,13 +1218,14 @@ local function Dijkstra(graph, src)
             local edge = item.edge or {}
             local nextCoordless = not not edge._coordlessWalk
             if not (arrivedCoordless and nextCoordless) then
-                local nd = bestD + (edge._weight or 0) + TransferExtra(prevEdge, edge)
-                local sk = StateKey(item.to, nextCoordless, edge.mode, edge.cycleId)
+                local nd = bestD + (edge._weight or 0) + TransferExtra(prevEdge, edge, transferPenalty)
+                local sk = StateKey(item.to, nextCoordless, edge.mode, edge.cycleId, transferPenalty)
                 if distS[sk] == nil or nd < distS[sk] then
                     distS[sk] = nd
                     prevS[sk] = best
                     prevEdgeS[sk] = edge
                     nodeOf[sk] = item.to
+                    coordlessOf[sk] = nextCoordless
                 end
             end
         end
@@ -1525,14 +1546,18 @@ end
 local function HeldKarpTable(ids, matrix, originKey)
     local n = #ids
     local dp, parent = {}, {}
-    local function bitj(j)
-        return math.floor(2 ^ (j - 1))
-    end
+    local BIT = {}
     local j, k, mask
+    for j = 1, n do
+        BIT[j] = math.floor(2 ^ (j - 1))
+    end
+    local function bitj(j)
+        return BIT[j]
+    end
     for j = 1, n do
         local cell = matrix[originKey] and matrix[originKey][ids[j]]
         if cell then
-            local m = bitj(j)
+            local m = BIT[j]
             dp[m] = dp[m] or {}
             dp[m][j] = cell.cost
         end
@@ -1540,21 +1565,24 @@ local function HeldKarpTable(ids, matrix, originKey)
     local full = math.floor(2 ^ n) - 1
     for mask = 1, full do
         for j = 1, n do
-            local bj = bitj(j)
+            local bj = BIT[j]
             if math.floor(mask / bj) % 2 == 1 then
                 local prev = mask - bj
                 if prev ~= 0 then
-                    for k = 1, n do
-                        if k ~= j and math.floor(prev / bitj(k)) % 2 == 1 then
-                            local cprev = dp[prev] and dp[prev][k]
-                            local cell = matrix[ids[k]] and matrix[ids[k]][ids[j]]
-                            if cprev and cell then
-                                local cand = cprev + cell.cost
-                                dp[mask] = dp[mask] or {}
-                                parent[mask] = parent[mask] or {}
-                                if dp[mask][j] == nil or cand < dp[mask][j] then
-                                    dp[mask][j] = cand
-                                    parent[mask][j] = k
+                    local prevRow = dp[prev]
+                    if prevRow then
+                        for k = 1, n do
+                            if k ~= j and math.floor(prev / BIT[k]) % 2 == 1 then
+                                local cprev = prevRow[k]
+                                local cell = matrix[ids[k]] and matrix[ids[k]][ids[j]]
+                                if cprev and cell then
+                                    local cand = cprev + cell.cost
+                                    dp[mask] = dp[mask] or {}
+                                    parent[mask] = parent[mask] or {}
+                                    if dp[mask][j] == nil or cand < dp[mask][j] then
+                                        dp[mask][j] = cand
+                                        parent[mask][j] = k
+                                    end
                                 end
                             end
                         end
@@ -1641,7 +1669,7 @@ local function ExactOrder(ids, matrix, originKey)
     if not hk or not hk.order then
         return nil
     end
-    return hk.order, hk.cost
+    return hk.order, hk.cost, hk
 end
 
 
@@ -1673,7 +1701,7 @@ local function LearnSnapshotNodeMaps(request)
     end
 end
 
-local function ResolveNodeMapId(node)
+function ResolveNodeMapId(node)
     if not node then
         return nil
     end
@@ -1683,8 +1711,15 @@ local function ResolveNodeMapId(node)
     end
     -- Zone name is unbound: still fill mapId when the taxi snapshot
     -- already carries a uiMapID for this node. Do not invent one.
-    local key = FlightNameKey(node.name) or FlightNameKey(node.nameCN)
-    if key then
+    -- Look up the English name and the Chinese name separately: a CN-only
+    -- snapshot will not be under FlightNameKey(node.name), and the pack
+    -- English name is almost always non-empty.
+    local key = FlightNameKey(node.name)
+    if key and snapshotMapByName[key] ~= nil then
+        return snapshotMapByName[key]
+    end
+    key = FlightNameKey(node.nameCN)
+    if key and snapshotMapByName[key] ~= nil then
         return snapshotMapByName[key]
     end
     return nil
@@ -2380,10 +2415,12 @@ local function AddDirectLandFallbacks(graph, newVirts, allVirts, level, hostileP
                         local hops = ZoneHops(ZoneNameOfPlace(a.place), ZoneNameOfPlace(b.place))
                         -- Floor stays at CROSS_ZONE_WALK_ZONES so a short hop
                         -- cannot undercut feeder + official transit. Farther
-                        -- pairs grow with ZoneHops. Never copied to estSeconds.
+                        -- pairs grow at least as steeply as FeederZoneWidths
+                        -- (FEEDER_EXTRA_HOP_ZONES per extra hop). Never copied
+                        -- to estSeconds.
                         local zones = CROSS_ZONE_WALK_ZONES
-                        if hops ~= nil and hops > CROSS_ZONE_WALK_ZONES then
-                            zones = hops
+                        if hops ~= nil then
+                            zones = CROSS_ZONE_WALK_ZONES + math.max(0, hops - 1) * FEEDER_EXTRA_HOP_ZONES
                         end
                         local hostile = hostilePair and hostilePair(a.id, b.id) or false
                         AddEdge(graph, a.id, b.id, MakeLandFallbackEdge(a.place, b.place, kind, level, hostile, zones))
@@ -2714,9 +2751,9 @@ local function OrderTour(matrix, originKey, stopIds)
     if n == 0 then
         return { order = {}, orderExact = true, cost = 0 }
     end
-    local order, orderExact
+    local order, orderExact, hk
     if n <= SOFT_LIMIT then
-        order = ExactOrder(stopIds, matrix, originKey)
+        order, _, hk = ExactOrder(stopIds, matrix, originKey)
         orderExact = true
     else
         order = NearestNeighbor(stopIds, matrix, originKey)
@@ -2727,7 +2764,7 @@ local function OrderTour(matrix, originKey, stopIds)
             -- NN can get stuck on a sparse asymmetric graph even when a
             -- tour exists. Held-Karp is used only as a feasibility fallback;
             -- orderExact stays false for 9-12 per contract.
-            order = ExactOrder(stopIds, matrix, originKey)
+            order, _, hk = ExactOrder(stopIds, matrix, originKey)
         end
         orderExact = false
     end
@@ -2738,6 +2775,7 @@ local function OrderTour(matrix, originKey, stopIds)
         order = order,
         orderExact = orderExact,
         cost = TourCost(order, matrix, originKey),
+        hk = hk,
     }
 end
 
@@ -2749,7 +2787,38 @@ function Planner.HeldKarpForTest(ids, matrix, originKey)
     return HeldKarpTable(ids, matrix, originKey)
 end
 
-local function SolveTour(graph, originKey, stopIds, n)
+function Planner.ResolveNodeMapIdForTest(node)
+    return ResolveNodeMapId(node)
+end
+
+function Planner.LearnSnapshotNodeMapsForTest(request)
+    LearnSnapshotNodeMaps(request)
+end
+
+function Planner.TransportRankWeightForTest(fromNode, toNode, mode, resolvedFrom, resolvedTo)
+    return TransportRankWeight(fromNode, toNode, resolvedFrom, resolvedTo, mode)
+end
+
+function Planner.FeederZoneWidthsForHopsForTest(hops)
+    hops = tonumber(hops)
+    if hops == nil then
+        hops = CROSS_ZONE_WALK_ZONES
+    end
+    if hops <= 1 then
+        return TRANSIT_FEEDER_ZONES
+    end
+    return TRANSIT_FEEDER_ZONES + (hops - 1) * FEEDER_EXTRA_HOP_ZONES
+end
+
+function Planner.DirectLandZoneWidthsForTest(hops)
+    hops = tonumber(hops)
+    if hops == nil then
+        return CROSS_ZONE_WALK_ZONES
+    end
+    return CROSS_ZONE_WALK_ZONES + math.max(0, hops - 1) * FEEDER_EXTRA_HOP_ZONES
+end
+
+local function SolveTour(graph, originKey, stopIds, n, transferPenalty)
     local keys = { originKey }
     local si
     for si = 1, n do
@@ -2759,7 +2828,7 @@ local function SolveTour(graph, originKey, stopIds, n)
     local a, b
     for a = 1, #keys do
         local src = keys[a]
-        local dist, reconstruct = Dijkstra(graph, src)
+        local dist, reconstruct = Dijkstra(graph, src, transferPenalty)
         matrix[src] = {}
         for b = 1, #keys do
             local dest = keys[b]
@@ -2779,18 +2848,21 @@ local function SolveTour(graph, originKey, stopIds, n)
     return tour
 end
 
-local function TryTour(graph, originKey, stopIds, n)
+local function TryTour(graph, originKey, stopIds, n, transferPenalty)
     if not graph or not originKey or not (graph.adj[originKey] and #graph.adj[originKey] > 0) then
         return nil
     end
-    return SolveTour(graph, originKey, stopIds, n)
+    return SolveTour(graph, originKey, stopIds, n, transferPenalty)
 end
 
 -- Official transport first; only add feeders, then direct land if the
 -- tour is still disconnected. The "sea" stage calls a sealed no-op
 -- (AddProvisionalSeaLinks) and must not invent sailings.
-local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already)
+local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already, transferPenalty)
     already = already or { feeders = false, direct = false, sea = false }
+    if transferPenalty == nil then
+        transferPenalty = (profile and profile.transferPenalty) or 0
+    end
     -- New virtuals added after an earlier official/feeder graph exists
     -- (notably a hearth bind in another zone) still need last-mile
     -- feeders before we reuse the existing tour. Otherwise TryTour would
@@ -2798,14 +2870,14 @@ local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, req
     if already.feeders and newVirts then
         AddTransitFeeders(graph, newVirts, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
     end
-    local tour = TryTour(graph, originKey, stopIds, n)
+    local tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
     if tour then
         return tour, already
     end
     if not already.feeders then
         AddTransitFeeders(graph, newVirts or virtPlaces, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
         already.feeders = true
-        tour = TryTour(graph, originKey, stopIds, n)
+        tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
         if tour then
             return tour, already
         end
@@ -2813,13 +2885,13 @@ local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, req
     if not already.direct then
         AddDirectLandFallbacks(graph, newVirts or virtPlaces, virtPlaces, level, hostilePair)
         already.direct = true
-        tour = TryTour(graph, originKey, stopIds, n)
+        tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
         if tour then
             return tour, already
         end
     elseif newVirts then
         AddDirectLandFallbacks(graph, newVirts, virtPlaces, level, hostilePair)
-        tour = TryTour(graph, originKey, stopIds, n)
+        tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
         if tour then
             return tour, already
         end
@@ -2827,7 +2899,7 @@ local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, req
     if not already.sea then
         AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
         already.sea = true
-        tour = TryTour(graph, originKey, stopIds, n)
+        tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
     end
     return tour, already
 end
@@ -2844,8 +2916,7 @@ local function PointContinent(mapId)
     if mapId == nil then
         return nil
     end
-    local info = Planner.ResolveMap(mapId)
-    return info and info.continent or nil
+    return ContinentOfMap(mapId)
 end
 
 -- T at visit index k (1-based) causes a zone reversal when a point before it
@@ -2889,8 +2960,8 @@ end
 
 -- Evaluate obvious detours on an already-chosen all-stop tour.
 -- Cost uses the planner's internal graph weight, never invented seconds.
-function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCost)
-    local detourStops, costHits, stopById = {}, {}, {}
+function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCost, hk)
+    local detourStops, costHits, allStats, stopById = {}, {}, {}, {}
     local i
     if type(stops) == "table" then
         if stops[1] then
@@ -2906,7 +2977,9 @@ function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCo
     if not order or #order <= 1 then
         return detourStops
     end
-    local hk = matrix and HeldKarpTable(order, matrix, originKey) or nil
+    if not hk then
+        hk = matrix and HeldKarpTable(order, matrix, originKey) or nil
+    end
     for i = 1, #order do
         local rest = {}
         local j
@@ -2927,13 +3000,14 @@ function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCo
                 if restCost > 0 then
                     ratio = extra / restCost
                     if extra >= (DETOUR_COST_RATIO * restCost) then
-                        costHits[order[i]] = {
-                            extra = extra,
-                            restCost = restCost,
-                            ratio = ratio,
-                        }
+                        costHits[order[i]] = true
                     end
                 end
+                allStats[order[i]] = {
+                    extra = extra,
+                    restCost = restCost,
+                    ratio = ratio,
+                }
             end
         end
     end
@@ -2985,7 +3059,8 @@ function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCo
         end
         -- Cost fields are still reported when computed, even if the uniqueness
         -- guard suppressed cost_increase, so the UI can show the numbers.
-        local stats = costHits[id]
+        -- Reuse allStats from the first pass; do not rebuild the tour.
+        local stats = allStats[id]
         if #reasons > 0 then
             local stop = stopById[id] or {}
             local rec = {
@@ -2999,23 +3074,6 @@ function Planner.EvaluateDetours(order, matrix, originKey, origin, stops, fullCo
                 rec.extraInternalCost = stats.extra
                 rec.remainingInternalCost = stats.restCost
                 rec.costRatio = stats.ratio
-            elseif type(fullCost) == "number" then
-                -- reversal-only; try to fill cost fields if we can
-                local rest = {}
-                local j
-                for j = 1, #order do
-                    if j ~= i then
-                        rest[#rest + 1] = order[j]
-                    end
-                end
-                local restTour = matrix and #rest > 0 and OrderTour(matrix, originKey, rest)
-                if restTour and type(restTour.cost) == "number" then
-                    rec.extraInternalCost = fullCost - restTour.cost
-                    rec.remainingInternalCost = restTour.cost
-                    if restTour.cost > 0 then
-                        rec.costRatio = rec.extraInternalCost / restTour.cost
-                    end
-                end
             end
             if rec.extraInternalCost == nil then
                 rec.costUnit = nil
@@ -3043,7 +3101,6 @@ local function AnnotateDetourFlags(segments, detourIds)
 end
 
 local function PlanOnce(request, profile)
-    activeRouteProfile = profile
     local pack, byId, byZone = IndexData()
     local rawStops = request.stops or {}
     local nAll = #rawStops
@@ -3088,24 +3145,25 @@ local function PlanOnce(request, profile)
     local level = request.player.level or 1
     local exceptionIds = {}
     -- Mark static nodes very close to origin/stops in the same zone as exceptions (destinations).
-    local function markExceptions(mapId, x, y)
+    local function markExceptionsInto(target, mapId, x, y)
         local nodes = NodesInMap(mapId, byZone, byId)
         local place = { mapId = mapId, x = x, y = y }
         local i
         for i = 1, #nodes do
             local nd = nodes[i]
             if nd.capital == true then
-                exceptionIds[nd.id] = true
+                target[nd.id] = true
             elseif HasCoords(nd) and PlacesWithin(place, PlaceFromNode(nd, mapId), LOCAL_TOWN_EPS) then
-                exceptionIds[nd.id] = true
+                target[nd.id] = true
             end
         end
     end
     Planner._lastExceptionIds = exceptionIds
-    markExceptions(request.origin.mapId, request.origin.x, request.origin.y)
+    Planner._lastHearthExceptionIds = nil
+    markExceptionsInto(exceptionIds, request.origin.mapId, request.origin.x, request.origin.y)
     local si
     for si = 1, n do
-        markExceptions(stops[si].mapId, stops[si].x, stops[si].y)
+        markExceptionsInto(exceptionIds, stops[si].mapId, stops[si].x, stops[si].y)
     end
 
     ImportPersistedMapNames()
@@ -3201,8 +3259,9 @@ local function PlanOnce(request, profile)
     end
 
     local already = { feeders = false, direct = false, sea = false }
+    local transferPenalty = (profile and profile.transferPenalty) or 0
     local without
-    without, already = AugmentUntilRoutable(graph, virtPlaces, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already)
+    without, already = AugmentUntilRoutable(graph, virtPlaces, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction, level, originKey, stopIds, n, hostilePair, already, transferPenalty)
 
     local function FirstPathMode(tour, fromKey)
         local first = tour and tour.order and tour.order[1]
@@ -3216,21 +3275,30 @@ local function PlanOnce(request, profile)
     -- a bidirectional hearthbind shortcut on the without graph.
     local hearth = EvaluateHearth(request, byId, byZone)
     local function PlanHearthBranch()
+        -- Hearth branch exemptions come from stops only. The original
+        -- origin (e.g. an opposing capital the player is leaving) must
+        -- not stay exempt after the player hearths away.
+        local hearthEx = {}
+        local hi
+        for hi = 1, n do
+            markExceptionsInto(hearthEx, stops[hi].mapId, stops[hi].x, stops[hi].y)
+        end
+        Planner._lastHearthExceptionIds = hearthEx
         local hg = NewGraph()
         local bindResolved = Planner.ResolveMap(hearth.place.mapId)
-        ConnectVirtual(hg, "hearthbind", hearth.place, bindResolved, level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
+        ConnectVirtual(hg, "hearthbind", hearth.place, bindResolved, level, pack, byId, byZone, hearthEx, playerFaction, profile, request, discovery)
         local hVirts = { { id = "hearthbind", place = hearth.place } }
         local si
         for si = 1, n do
             local s = stops[si]
             local place = PlaceFromStop(s)
-            ConnectVirtual(hg, s.id, place, Planner.ResolveMap(s.mapId), level, pack, byId, byZone, exceptionIds, playerFaction, profile, request, discovery)
+            ConnectVirtual(hg, s.id, place, Planner.ResolveMap(s.mapId), level, pack, byId, byZone, hearthEx, playerFaction, profile, request, discovery)
             hVirts[#hVirts + 1] = { id = s.id, place = place }
         end
-        FillStaticEdges(hg, request, profile, pack, byId, exceptionIds, discovery, {})
+        FillStaticEdges(hg, request, profile, pack, byId, hearthEx, discovery, {})
         AddSameMapVirtualWalks(hg, hVirts, hVirts, level)
         local hAlready = { feeders = false, direct = false, sea = false }
-        local tour = select(1, AugmentUntilRoutable(hg, hVirts, hVirts, pack, byId, request, profile, exceptionIds, playerFaction, level, "hearthbind", stopIds, n, nil, hAlready))
+        local tour = select(1, AugmentUntilRoutable(hg, hVirts, hVirts, pack, byId, request, profile, hearthEx, playerFaction, level, "hearthbind", stopIds, n, nil, hAlready, transferPenalty))
         if not tour or not tour.order or not tour.matrix then
             return nil
         end
@@ -3311,7 +3379,7 @@ local function PlanOnce(request, profile)
     if not orderExact then
         AppendWarn(warnings, "low_confidence", "停靠点为 9–12 个，访问顺序为近似解，不是精确最优。")
     end
-    local detourStops = Planner.EvaluateDetours(order, matrix, originKey, request.origin, stops, chosen.cost)
+    local detourStops = Planner.EvaluateDetours(order, matrix, originKey, request.origin, stops, chosen.cost, chosen.hk)
     local detourIds = {}
     local di
     for di = 1, #detourStops do
@@ -3364,16 +3432,22 @@ local function TraitsFor(result)
     local i, j
     local prevTransit = nil
     for i = 1, #result.segments do
+        -- A new segment starts at a stop already reached. Do not merge
+        -- independent flights / boats across that visit.
+        prevTransit = nil
         local legs = result.segments[i].legs or {}
         for j = 1, #legs do
             local leg = legs[j]
             local m = leg.mode
-            if m ~= "walk" and m ~= "ride" then
+            if m == "walk" or m == "ride" then
+                prevTransit = nil
+            elseif m ~= nil then
                 local merge = false
                 if prevTransit then
                     if prevTransit.mode == "flight" and m == "flight" then
                         merge = true
-                    elseif prevTransit.mode == "boat" and m == "boat" and (leg.stayAboard or prevTransit.stayAboard or (prevTransit.cycleId and prevTransit.cycleId == leg.cycleId)) then
+                    elseif prevTransit.mode == "boat" and m == "boat" and leg.stayAboard == true
+                        and prevTransit.cycleId and prevTransit.cycleId == leg.cycleId then
                         merge = true
                     end
                 end
@@ -3416,6 +3490,10 @@ local function TraitsFor(result)
         traits[#traits + 1] = "警告：" .. table.concat(kinds, "、")
     end
     return traits
+end
+
+function Planner.TraitsForTest(result)
+    return TraitsFor(result)
 end
 
 local function Signature(result)
@@ -3638,21 +3716,28 @@ function Planner.DeriveProgress(result, playerPos)
         return stops, nil
     end
     local currentIdx = 1
+    local visited = 0
     if result.status == "ok" and #result.visitOrder > 0 then
-        local visited = result._progressVisited or 0
+        visited = result._progressVisited or 0
         if playerPos and playerPos.mapId and playerPos.x and playerPos.y then
             local nextIdx = visited + 1
-            if nextIdx <= #result.visitOrder then
+            while nextIdx <= #result.visitOrder do
                 local seg = result.segments and result.segments[nextIdx]
                 local last = seg and seg.legs and seg.legs[#seg.legs]
                 local p = last and last.to or nil
+                local arrived = false
                 if p and p.mapId == playerPos.mapId and p.x and p.y then
                     local dx, dy = p.x - playerPos.x, p.y - playerPos.y
                     if dx * dx + dy * dy <= ARRIVE_EPS_SQ then
-                        visited = nextIdx
-                        result._progressVisited = visited
+                        arrived = true
                     end
                 end
+                if not arrived then
+                    break
+                end
+                visited = nextIdx
+                result._progressVisited = visited
+                nextIdx = visited + 1
             end
         end
         if visited >= #result.visitOrder then
@@ -3666,7 +3751,7 @@ function Planner.DeriveProgress(result, playerPos)
         local status
         if result.status ~= "ok" then
             status = "pending"
-        elseif i < currentIdx then
+        elseif visited >= #result.visitOrder or i <= visited then
             status = "visited"
         elseif i == currentIdx then
             status = "current"
