@@ -90,6 +90,23 @@ local UNRELIABLE_TAXI_FRAME_MAP_IDS = {
 
 -- Same "place, zone" / "地名，区域" rule as Taxi.StripFlightZoneSuffix.
 -- Planner tests load this file without Taxi.lua, so the helper is local.
+-- Lua 5.1 character classes are byte-wise, so a class such as [^，]
+-- treats any UTF-8 byte of U+FF0C (EF BC 8C) as a terminator and fails
+-- on names like 瑟银哨塔，灼热峡谷. Find the last literal fullwidth "，"
+-- or ASCII ", " instead of a multibyte character class.
+local function LastLiteralIndex(s, lit)
+    local found
+    local from = 1
+    while true do
+        local i = s:find(lit, from, true)
+        if not i then
+            return found
+        end
+        found = i
+        from = i + #lit
+    end
+end
+
 local function StripFlightZoneSuffix(name)
     if type(name) ~= "string" then
         return nil
@@ -98,16 +115,24 @@ local function StripFlightZoneSuffix(name)
     if s == "" then
         return s
     end
-    local place, zone = s:match("^(.-)，([^，]+)$")
+    local function splitAt(sep)
+        local idx = LastLiteralIndex(s, sep)
+        if not idx then
+            return nil, nil
+        end
+        local place = s:sub(1, idx - 1):gsub("^%s+", ""):gsub("%s+$", "")
+        local zone = s:sub(idx + #sep):gsub("^%s+", ""):gsub("%s+$", "")
+        if place ~= "" and zone ~= "" then
+            return place, zone
+        end
+        return nil, nil
+    end
+    local place, zone = splitAt("，")
     if not place then
-        place, zone = s:match("^(.-), ([^,]+)$")
+        place, zone = splitAt(", ")
     end
     if place and zone then
-        place = place:gsub("^%s+", ""):gsub("%s+$", "")
-        zone = zone:gsub("^%s+", ""):gsub("%s+$", "")
-        if place ~= "" and zone ~= "" then
-            return place
-        end
+        return place
     end
     return s
 end

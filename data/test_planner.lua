@@ -138,6 +138,8 @@ local TEST_ZONE_MAPS = {
     ["辛特兰"] = 1425,
     ["Western Plaguelands"] = 1422,
     ["西瘟疫之地"] = 1422,
+    ["Un'Goro Crater"] = 1449,
+    ["安戈洛环形山"] = 1449,
 }
 addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
 
@@ -2804,6 +2806,67 @@ addon.Planner.SetTestZoneMaps({
 })
 
 end)()
+
+-- Issue #29: compound CN flight "瑟银哨塔，灼热峡谷" must match the pack
+-- short name. The live report (Alliance 51, Un'Goro 1449, hearth ready at
+-- Ironforge, turn-in 3371 in Searing Gorge 1427) used the 19 opened flights
+-- from the issue, including that compound name. Fastest route must be
+-- hearth to Ironforge, fly to Thorium Point, then ride to the turn-in —
+-- not Deeprun Tram / Stormwind / Lakeshire. Coordinates and flight labels
+-- are copied from the issue; nothing is invented.
+local issue29Taxi = {
+    nodes = {
+        { name = "Stormwind", nameCN = "暴风城", isUndiscovered = false },
+        { name = "Sentinel Hill", nameCN = "哨兵岭", isUndiscovered = false },
+        { name = "Lakeshire", nameCN = "湖畔镇", isUndiscovered = false },
+        { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+        { name = "Menethil Harbor", nameCN = "米奈希尔港", isUndiscovered = false },
+        { name = "Feathermoon", nameCN = "羽月要塞", isUndiscovered = false },
+        { name = "瑟银哨塔，灼热峡谷", isUndiscovered = false },
+        { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+        { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+        { name = "Darkshire", nameCN = "夜色镇", isUndiscovered = false },
+        { name = "Gadgetzan", nameCN = "加基森", isUndiscovered = false },
+        { name = "南海镇，希尔斯布莱德", isUndiscovered = false },
+        { name = "Astranaar", nameCN = "阿斯特兰纳", isUndiscovered = false },
+        { name = "塞拉摩，尘泥沼泽", isUndiscovered = false },
+        { name = "Ratchet", nameCN = "棘齿城", isUndiscovered = false },
+        { name = "法霍德要塞，河林", isUndiscovered = false },
+        { name = "Auberdine", nameCN = "奥伯丁", isUndiscovered = false },
+        { name = "Nijel's Point", nameCN = "尼耶尔前哨站", isUndiscovered = false },
+        { name = "Booty Bay", nameCN = "藏宝海湾", isUndiscovered = false },
+    },
+}
+r = addon.Planner.Plan({
+    origin = { mapId = 1449, x = 0.4434, y = 0.1162 },
+    player = {
+        faction = "alliance",
+        level = 51,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = {
+        {
+            id = "quest:3371",
+            source = "quest_turnin",
+            label = "矮人的正义",
+            questId = 3371,
+            mapId = 1427,
+            x = 0.4114,
+            y = 0.2556,
+        },
+    },
+    taxi = issue29Taxi,
+})
+modes, allText = collectModes(r)
+print("  issue29 un'goro-searing compound thorium: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("issue29 compound 瑟银哨塔 route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("issue29 uses hearth back to Ironforge", hasMode(modes, "hearth") and (mentions(allText, "铁炉堡") or mentions(allText, "Ironforge")), allText)
+check("issue29 flies to 瑟银哨塔", hasMode(modes, "flight") and (mentions(allText, "瑟银哨塔") or mentions(allText, "Thorium Point")), allText)
+check("issue29 does not take Deeprun Tram", not hasMode(modes, "tram") and not mentions(allText, "地铁"), allText)
+check("issue29 does not route via Stormwind", not mentions(allText, "暴风城") and not mentions(allText, "Stormwind"), allText)
+check("issue29 does not fly to Lakeshire", not mentions(allText, "湖畔镇") and not mentions(allText, "Lakeshire"), allText)
 
 print("----")
 if failed > 0 then
