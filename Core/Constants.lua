@@ -1,7 +1,7 @@
 -- Wayorder: shared constants. Forever-only addon (interface 16001).
 local addonName, addon = ...
 addon.Name = addonName
-addon.Version = "0.1.7"
+addon.Version = "0.1.8"
 -- Public alias so /dump Wayorder and other teams share one table.
 Wayorder = addon
 
