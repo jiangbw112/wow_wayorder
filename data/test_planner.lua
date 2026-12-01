@@ -138,6 +138,8 @@ local TEST_ZONE_MAPS = {
     ["辛特兰"] = 1425,
     ["Western Plaguelands"] = 1422,
     ["西瘟疫之地"] = 1422,
+    ["Eastern Plaguelands"] = 1423,
+    ["东瘟疫之地"] = 1423,
     ["Un'Goro Crater"] = 1449,
     ["安戈洛环形山"] = 1449,
 }
@@ -2867,6 +2869,147 @@ check("issue29 flies to 瑟银哨塔", hasMode(modes, "flight") and (mentions(al
 check("issue29 does not take Deeprun Tram", not hasMode(modes, "tram") and not mentions(allText, "地铁"), allText)
 check("issue29 does not route via Stormwind", not mentions(allText, "暴风城") and not mentions(allText, "Stormwind"), allText)
 check("issue29 does not fly to Lakeshire", not mentions(allText, "湖畔镇") and not mentions(allText, "Lakeshire"), allText)
+
+;(function()
+-- Issue #32: Alliance 52, hearth ready at Ironforge, opened flights include
+-- Chillwind Camp and Aerie Peak, single turn-in 5142 小帕米拉 in Eastern
+-- Plaguelands 1423 (0.3115, 0.7798). Both Ironforge flights exist in the
+-- pack but have no estSeconds. Fastest route must hearth to Ironforge and
+-- fly to Chillwind Camp (closer landing), not Aerie Peak. Coordinates and
+-- the opened-flight list are copied from the issue; 法霍德要塞 is not
+-- added to the transport pack.
+addon.Planner.SetTestZoneMaps({
+    ["Eastern Plaguelands"] = 1423,
+    ["东瘟疫之地"] = 1423,
+})
+local issue32If = { zone = "Ironforge", zoneCN = "铁炉堡", x = 55.8, y = 48.0 }
+local issue32Aerie = { zone = "The Hinterlands", zoneCN = "辛特兰", x = 11.0, y = 46.0 }
+local issue32Chill = { zone = "Western Plaguelands", zoneCN = "西瘟疫之地", x = 42.8, y = 85.0 }
+local wAerie = addon.Planner.TransportRankWeightForTest(issue32If, issue32Aerie, "flight")
+local wChill = addon.Planner.TransportRankWeightForTest(issue32If, issue32Chill, "flight")
+print("  issue32 untimed IF flights: aerie=" .. tostring(wAerie) .. " chillwind=" .. tostring(wChill))
+check("issue32 untimed Ironforge flights are not ranked by land ZoneHops", type(wAerie) == "number" and wAerie == wChill, "aerie=" .. tostring(wAerie) .. " chillwind=" .. tostring(wChill))
+check("issue32 Hinterlands and WPL last miles are both 1 hop", addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地") == 1 and addon.Planner.TestZoneHops("西瘟疫之地", "东瘟疫之地") == 1)
+
+local issue32Taxi = {
+    nodes = {
+        { name = "Stormwind", nameCN = "暴风城", isUndiscovered = false },
+        { name = "Sentinel Hill", nameCN = "哨兵岭", isUndiscovered = false },
+        { name = "Lakeshire", nameCN = "湖畔镇", isUndiscovered = false },
+        { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+        { name = "Menethil Harbor", nameCN = "米奈希尔港", isUndiscovered = false },
+        { name = "Feathermoon", nameCN = "羽月要塞", isUndiscovered = false },
+        { name = "Thorium Point", nameCN = "瑟银哨塔", isUndiscovered = false },
+        { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+        { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+        { name = "Darkshire", nameCN = "夜色镇", isUndiscovered = false },
+        { name = "Gadgetzan", nameCN = "加基森", isUndiscovered = false },
+        { name = "Southshore", nameCN = "南海镇", isUndiscovered = false },
+        { name = "Astranaar", nameCN = "阿斯特兰纳", isUndiscovered = false },
+        { name = "Theramore", nameCN = "塞拉摩", isUndiscovered = false },
+        { name = "Ratchet", nameCN = "棘齿城", isUndiscovered = false },
+        { name = "法霍德要塞，河林", isUndiscovered = false },
+        { name = "Nijel's Point", nameCN = "尼耶尔前哨站", isUndiscovered = false },
+        { name = "Auberdine", nameCN = "奥伯丁", isUndiscovered = false },
+        { name = "Booty Bay", nameCN = "藏宝海湾", isUndiscovered = false },
+    },
+}
+local issue32Pamela = {
+    id = "quest:5142",
+    source = "quest_turnin",
+    label = "小帕米拉",
+    questId = 5142,
+    mapId = 1423,
+    x = 0.3115,
+    y = 0.7798,
+}
+if addon.Planner.LandFallbackRankYardsForTest then
+    local yardsAerie = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1425, x = 0.1100, y = 0.4600, label = "鹰巢山" },
+        { mapId = 1423, x = 0.3115, y = 0.7798, label = "小帕米拉" },
+        1
+    )
+    local yardsChill = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1422, x = 0.428, y = 0.85, label = "冰风岗" },
+        { mapId = 1423, x = 0.3115, y = 0.7798, label = "小帕米拉" },
+        1
+    )
+    print("  issue32 last-mile yards: aerie=" .. tostring(yardsAerie) .. " chillwind=" .. tostring(yardsChill))
+    check("issue32 Chillwind last mile ranks closer than Aerie Peak", type(yardsChill) == "number" and type(yardsAerie) == "number" and yardsChill < yardsAerie, "chillwind=" .. tostring(yardsChill) .. " aerie=" .. tostring(yardsAerie))
+    local widths2 = addon.Planner.FeederZoneWidthsForHopsForTest(2)
+    local yards1 = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1425, x = 0.0, y = 0.0 },
+        { mapId = 1423, x = 1.0, y = 1.0 },
+        1
+    )
+    local yards2 = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1422, x = 0.5, y = 0.5 },
+        { mapId = 1423, x = 0.5, y = 0.5 },
+        widths2
+    )
+    check("issue32 same-hop residual cannot invert a 2-hop feeder", type(yards1) == "number" and type(yards2) == "number" and yards1 < yards2, "1hop-far=" .. tostring(yards1) .. " 2hop=" .. tostring(yards2) .. " widths2=" .. tostring(widths2))
+end
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1428, x = 0.1456, y = 0.5657 },
+    player = {
+        faction = "alliance",
+        level = 52,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { issue32Pamela },
+    taxi = issue32Taxi,
+})
+modes, allText = collectModes(r)
+print("  issue32 burning-steppes pamela: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("issue32 pamela route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("issue32 uses hearth back to Ironforge", hasMode(modes, "hearth") and (mentions(allText, "铁炉堡") or mentions(allText, "Ironforge")), allText)
+check("issue32 flies to 冰风岗 after hearth", hasMode(modes, "flight") and (mentions(allText, "冰风岗") or mentions(allText, "Chillwind")), allText)
+check("issue32 does not fly to 鹰巢山", not mentions(allText, "鹰巢山") and not mentions(allText, "Aerie Peak"), allText)
+check("issue32 does not invent 法霍德要塞 into the route", not mentions(allText, "法霍德"), allText)
+
+-- Control: only Ironforge + Chillwind opened, same destination.
+r = addon.Planner.Plan({
+    origin = { mapId = 1428, x = 0.1456, y = 0.5657 },
+    player = {
+        faction = "alliance",
+        level = 52,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { issue32Pamela },
+    taxi = {
+        nodes = {
+            { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+            { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  issue32 only IF+Chillwind: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("issue32 only IF+Chillwind still flies to 冰风岗", r.ok == true and hasMode(modes, "hearth") and hasMode(modes, "flight") and (mentions(allText, "冰风岗") or mentions(allText, "Chillwind")) and not mentions(allText, "鹰巢山") and not mentions(allText, "Aerie Peak"), allText)
+
+-- Control: destination is Chillwind Camp itself, both landings opened.
+r = addon.Planner.Plan({
+    origin = { mapId = 1428, x = 0.1456, y = 0.5657 },
+    player = {
+        faction = "alliance",
+        level = 52,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { { id = "user:chillwind", source = "user", label = "冰风岗", mapId = 1422, x = 0.428, y = 0.85 } },
+    taxi = issue32Taxi,
+})
+modes, allText = collectModes(r)
+print("  issue32 dest at Chillwind: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("issue32 dest at Chillwind still flies to 冰风岗", r.ok == true and hasMode(modes, "flight") and (mentions(allText, "冰风岗") or mentions(allText, "Chillwind")), allText)
+check("issue32 dest at Chillwind does not fly to 鹰巢山", not mentions(allText, "鹰巢山") and not mentions(allText, "Aerie Peak"), allText)
+end)()
 
 print("----")
 if failed > 0 then
