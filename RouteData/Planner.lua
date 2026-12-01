@@ -44,6 +44,10 @@ local TRANSIT_FEEDER_ZONES = 1
 -- "walk to a nearby flight point, then fly" remains cheaper than a direct
 -- CROSS_ZONE_WALK_ZONES ride.
 local FEEDER_EXTRA_HOP_ZONES = 2
+-- Cap on the cross-map 01 residual added to same-hop land feeders, in
+-- default-zone widths. Must stay below FEEDER_EXTRA_HOP_ZONES so a long
+-- residual cannot invert hop-count order. Internal ranking only.
+local FEEDER_COORD_RESIDUAL_ZONES = 0.5
 
 local mapInfoOverride = {}
 local zoneToMapId = {}
@@ -817,11 +821,17 @@ local function TransportRankWeight(fromNode, toNode, resolvedFrom, resolvedTo, m
     local hops = ZoneHops(fromNode and (fromNode.zone or fromNode.zoneCN), toNode and (toNode.zone or toNode.zoneCN))
     -- portal / tram are direct shortcuts; do not inflate them with overland
     -- ZoneHops (Stormwind↔Ironforge is 8 land hops). Internal rank only.
+    -- Pack direct flights are already a single hop too: overland ZoneHops
+    -- would make Ironforge→Aerie Peak (5) beat Ironforge→Chillwind Camp (6)
+    -- even when Chillwind is the closer landing. Flatten hopPart for
+    -- untimed flights; do not invent estSeconds.
     local hopPart
     if mode == "portal" then
         hopPart = 0
     elseif mode == "tram" then
         hopPart = 25
+    elseif mode == "flight" then
+        hopPart = 30
     elseif hops == nil then
         hopPart = 90
     elseif hops <= 0 then
@@ -1970,6 +1980,31 @@ local function LandReach(contA, mapA, contB, mapB)
     return "unknown_continent"
 end
 
+-- Internal ranking yards for a cross-zone land fallback / feeder.
+-- Hop-based floor is unchanged so official transit stays preferred.
+-- When both ends have 01 coordinates on different maps, also add a
+-- capped residual so two 1-hop landings (Aerie Peak vs Chillwind Camp
+-- into Eastern Plaguelands) are not charged identically. The 01 values
+-- are not a shared world space and are never copied to estSeconds.
+local function LandFallbackRankYards(fromPlace, toPlace, zones)
+    local hopYards = DEFAULT_ZONE_YARDS * (zones or CROSS_ZONE_WALK_ZONES)
+    if not HasCoords(fromPlace) or not HasCoords(toPlace) then
+        return hopYards
+    end
+    if fromPlace.mapId ~= nil and fromPlace.mapId == toPlace.mapId then
+        local w, h = ZoneYards(Planner.ResolveMap(fromPlace.mapId) or {})
+        return YardDistance01(fromPlace.x, fromPlace.y, toPlace.x, toPlace.y, w, h)
+    end
+    local resolved = Planner.ResolveMap(fromPlace.mapId) or Planner.ResolveMap(toPlace.mapId) or {}
+    local w, h = ZoneYards(resolved)
+    local residual = YardDistance01(fromPlace.x, fromPlace.y, toPlace.x, toPlace.y, w, h)
+    local cap = DEFAULT_ZONE_YARDS * FEEDER_COORD_RESIDUAL_ZONES
+    if residual > cap then
+        residual = cap
+    end
+    return hopYards + residual
+end
+
 local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBlocked, zones)
     local speed, mode = GroundSpeed(level)
     local warnings = {}
@@ -1996,7 +2031,7 @@ local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBloc
         requiresDiscovered = false,
         oneWay = false,
         warnings = warnings,
-        _weight = (DEFAULT_ZONE_YARDS * (zones or CROSS_ZONE_WALK_ZONES)) / speed,
+        _weight = LandFallbackRankYards(fromPlace, toPlace, zones) / speed,
         _walkFallback = true,
         _fallbackKind = kind,
     }
@@ -2822,6 +2857,10 @@ end
 
 function Planner.TransportRankWeightForTest(fromNode, toNode, mode, resolvedFrom, resolvedTo)
     return TransportRankWeight(fromNode, toNode, resolvedFrom, resolvedTo, mode)
+end
+
+function Planner.LandFallbackRankYardsForTest(fromPlace, toPlace, zones)
+    return LandFallbackRankYards(fromPlace, toPlace, zones)
 end
 
 function Planner.FeederZoneWidthsForHopsForTest(hops)
