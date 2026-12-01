@@ -119,7 +119,17 @@ RouteResult
                                         -- zeppelin/flight/portal, the text
                                         -- names that transit (矿道地铁 / 码头 /
                                         -- 飞点, etc.) instead of repeating the
-                                        -- city. Never includes estimated
+                                        -- city. Cross-zone walk/ride may also
+                                        -- name known intermediate zones from
+                                        -- the land-adjacency path (途经C前往B)
+                                        -- when the planner already knows a
+                                        -- must-pass zone; no new 0.1 fields,
+                                        -- and no invented coordinates or
+                                        -- zone-center points. Adjacent or
+                                        -- same-map legs stay "前往B". Flight /
+                                        -- boat / zeppelin / tram / portal
+                                        -- instructions are unchanged.
+                                        -- Never includes estimated
                                         -- minutes or seconds.
           estSeconds         = number or nil,
           goldCost           = "unknown" | number,  -- copper when sourced

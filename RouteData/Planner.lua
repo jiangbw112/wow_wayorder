@@ -58,6 +58,7 @@ local discoveredNameOverride = nil -- set of node ids for tests
 -- Filled when the adjacency table is loaded; used earlier for pack name aliases.
 local zoneCanonLookup = nil
 local ZoneHops
+local ZonePath
 local ResolveNodeMapId
 
 local function CanonZoneName(name)
@@ -1425,6 +1426,7 @@ local function FinalizeLegChain(path)
         legs[i] = CopyLeg(path[i], stay, disembarkLabel)
     end
     Planner.ClarifyLocalTransitInstructions(legs)
+    Planner.AnnotateLandViaInstructions(legs)
     return legs
 end
 
@@ -2230,29 +2232,56 @@ local function EnsureZoneAdjGraph()
     return zoneAdjGraph
 end
 
-ZoneHops = function(nameA, nameB)
+-- Shortest land-adjacency path (canonical zone names), including the
+-- start and end. Neighbors are visited in sorted order so a tie among
+-- equal-length paths is stable. Not a road mesh: zone names only, no
+-- invented coordinates. Nil when a name is unlisted or the two zones
+-- have no recorded land connection.
+local function SortedAdjNeighbors(g, cur)
+    local keys, k = {}, nil
+    for k, _ in pairs(g[cur] or {}) do
+        keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    return keys
+end
+
+ZonePath = function(nameA, nameB)
     local a, b = CanonZoneName(nameA), CanonZoneName(nameB)
     if not a or not b then
         return nil
     end
     if a == b then
-        return 0
+        return { a }
     end
     local g = EnsureZoneAdjGraph()
     if not g[a] or not g[b] then
         return nil
     end
-    local q, dist, head = { a }, { [a] = 0 }, 1
+    local q, dist, parent, head = { a }, { [a] = 0 }, {}, 1
     while head <= #q do
         local cur = q[head]
         head = head + 1
         if cur == b then
-            return dist[cur]
+            local stack, p = {}, b
+            while p do
+                stack[#stack + 1] = p
+                p = parent[p]
+            end
+            local path, i = {}, #stack
+            while i >= 1 do
+                path[#path + 1] = stack[i]
+                i = i - 1
+            end
+            return path
         end
-        local nb
-        for nb, _ in pairs(g[cur] or {}) do
+        local nbs = SortedAdjNeighbors(g, cur)
+        local i
+        for i = 1, #nbs do
+            local nb = nbs[i]
             if dist[nb] == nil then
                 dist[nb] = dist[cur] + 1
+                parent[nb] = cur
                 q[#q + 1] = nb
             end
         end
@@ -2260,9 +2289,64 @@ ZoneHops = function(nameA, nameB)
     return nil
 end
 
+ZoneHops = function(nameA, nameB)
+    local path = ZonePath(nameA, nameB)
+    if not path then
+        return nil
+    end
+    return #path - 1
+end
+
 -- Test hook: adjacency hop count (nil if unlisted or not connected by land).
 function Planner.TestZoneHops(nameA, nameB)
     return ZoneHops(nameA, nameB)
+end
+
+-- Test hook: canonical zone path, including endpoints.
+function Planner.TestZonePath(nameA, nameB)
+    return ZonePath(nameA, nameB)
+end
+
+local zoneDisplayCN = nil
+
+local function HasNonAscii(s)
+    local i
+    for i = 1, #s do
+        if string.byte(s, i) >= 128 then
+            return true
+        end
+    end
+    return false
+end
+
+-- Prefer the official longer Chinese name when one label is a prefix of
+-- another (石爪山 / 石爪山脉). Built once from ZONE_NAME_CANON.
+local function EnsureZoneDisplayCN()
+    if zoneDisplayCN then
+        return zoneDisplayCN
+    end
+    zoneDisplayCN = {}
+    local keys, k = {}, nil
+    for k, _ in pairs(ZONE_NAME_CANON) do
+        keys[#keys + 1] = k
+    end
+    table.sort(keys)
+    local i
+    for i = 1, #keys do
+        k = keys[i]
+        if HasNonAscii(k) then
+            local canon = ZONE_NAME_CANON[k]
+            local prev = zoneDisplayCN[canon]
+            if not prev or (#k > #prev and string.sub(k, 1, #prev) == prev) then
+                zoneDisplayCN[canon] = k
+            end
+        end
+    end
+    return zoneDisplayCN
+end
+
+local function DisplayZoneName(canon)
+    return EnsureZoneDisplayCN()[canon] or canon
 end
 
 local function ZoneNameOfPlace(place)
@@ -2274,6 +2358,38 @@ local function ZoneNameOfPlace(place)
         return nil
     end
     return info.zone or info.name or info.zoneCN
+end
+
+-- Rewrite walk/ride instructions so a known multi-zone land path names
+-- its intermediate zones. Uses only the adjacency path already used for
+-- ZoneHops; does not invent coordinates, estSeconds, or new 0.1 fields.
+-- Adjacent or same-map legs, and official transit modes, are left alone.
+-- Called from FinalizeLegChain after local-transit clarification.
+function Planner.AnnotateLandViaInstructions(legs)
+    local i
+    for i = 1, #(legs or {}) do
+        local leg = legs[i]
+        if leg and (leg.mode == "walk" or leg.mode == "ride") then
+            local path = ZonePath(ZoneNameOfPlace(leg.from), ZoneNameOfPlace(leg.to))
+            if path and #path >= 3 then
+                local names, j = {}, nil
+                for j = 2, #path - 1 do
+                    names[#names + 1] = DisplayZoneName(path[j])
+                end
+                if #names > 0 then
+                    local verb
+                    if leg.mode == "ride" then
+                        verb = "骑乘"
+                    else
+                        verb = "步行"
+                    end
+                    local labelTo = (leg.to and leg.to.label) or "目的地"
+                    leg.instruction = verb .. "途经" .. table.concat(names, "、") .. "前往" .. labelTo
+                end
+            end
+        end
+    end
+    return legs
 end
 
 local function ZonesAreLandIslands(nameA, nameB)

@@ -3011,6 +3011,246 @@ check("issue32 dest at Chillwind still flies to 冰风岗", r.ok == true and has
 check("issue32 dest at Chillwind does not fly to 鹰巢山", not mentions(allText, "鹰巢山") and not mentions(allText, "Aerie Peak"), allText)
 end)()
 
+
+;(function()
+-- 陆路途经展示：跨区步行/骑乘若规划器已知道中间必经区，instruction
+-- 必须标明途经，不能只写「从 A 前往 B」。不新增 0.1 路段字段，
+-- 不编造关隘坐标，不把一段直飞/船/地铁拆成虚构途经点。
+-- 小帕米拉坐标来自 Issue #32 实机报告（1423, 0.3115, 0.7798）。
+
+check("via hops 暴风城 to 暮色森林 is 2", addon.Planner.TestZoneHops("暴风城", "暮色森林") == 2)
+check("via hops 丹莫罗 to 湿地 is 2", addon.Planner.TestZoneHops("丹莫罗", "湿地") == 2)
+check("via hops 西瘟疫之地 to 东瘟疫之地 is 1", addon.Planner.TestZoneHops("西瘟疫之地", "东瘟疫之地") == 1)
+check("via hops 辛特兰 to 东瘟疫之地 is 1", addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地") == 1)
+check("via hops 希尔斯布莱德 to 东瘟疫之地 is 2", addon.Planner.TestZoneHops("希尔斯布莱德丘陵", "东瘟疫之地") == 2)
+
+if addon.Planner.TestZonePath then
+    local function pathEq(got, expect)
+        if type(got) ~= "table" or #got ~= #expect then
+            return false
+        end
+        local i
+        for i = 1, #expect do
+            if got[i] ~= expect[i] then
+                return false
+            end
+        end
+        return true
+    end
+    local pSW = addon.Planner.TestZonePath("暴风城", "暮色森林")
+    check("via path 暴风城 to 暮色森林 goes through elwynn forest", pathEq(pSW, { "stormwind city", "elwynn forest", "duskwood" }), table.concat(pSW or {}, ","))
+    local pDM = addon.Planner.TestZonePath("丹莫罗", "湿地")
+    check("via path 丹莫罗 to 湿地 goes through loch modan", pathEq(pDM, { "dun morogh", "loch modan", "wetlands" }), table.concat(pDM or {}, ","))
+    local pWPL = addon.Planner.TestZonePath("西瘟疫之地", "东瘟疫之地")
+    check("via path 西瘟疫 to 东瘟疫 is adjacent (no intermediate)", pathEq(pWPL, { "western plaguelands", "eastern plaguelands" }), table.concat(pWPL or {}, ","))
+    local pHB = addon.Planner.TestZonePath("希尔斯布莱德丘陵", "东瘟疫之地")
+    check("via path 希尔斯布莱德 to 东瘟疫 goes through western plaguelands", pathEq(pHB, { "hillsbrad foothills", "western plaguelands", "eastern plaguelands" }), table.concat(pHB or {}, ","))
+    local pSame = addon.Planner.TestZonePath("艾尔文森林", "Elwynn Forest")
+    check("via path same zone is a single hop-0 entry", pathEq(pSame, { "elwynn forest" }), table.concat(pSame or {}, ","))
+    check("via path unknown zone is nil", addon.Planner.TestZonePath("艾尔文森林", "不存在的区域xyz") == nil)
+else
+    check("via path hook TestZonePath is available", false, "Planner.TestZonePath missing")
+end
+
+local function countModes(result, mode)
+    local n, i = 0, 1
+    for i = 1, #(result.legs or {}) do
+        if result.legs[i].mode == mode then
+            n = n + 1
+        end
+    end
+    return n
+end
+
+local function rideTo(result, label)
+    local i, legs = 1, result.legs or {}
+    for i = 1, #legs do
+        local leg = legs[i]
+        if (leg.mode == "walk" or leg.mode == "ride") and leg.to and leg.to.label == label then
+            return leg, i
+        end
+    end
+    return nil, nil
+end
+
+-- (1) 鹰巢山 / 冰风岗骑乘前往小帕米拉。规划器邻接表里辛特兰、
+-- 西瘟疫之地与东瘟疫之地都是 1 跳直连，交通包也没有已核实关隘
+-- 坐标，因此不得编造途经点或把最后一公里假拆；仍应是一条
+-- 「骑乘前往小帕米拉」。Issue #32 的完整炉石路线同样如此。
+local viaPamela = {
+    id = "quest:5142",
+    source = "quest_turnin",
+    label = "小帕米拉",
+    questId = 5142,
+    mapId = 1423,
+    x = 0.3115,
+    y = 0.7798,
+}
+local viaPamelaTaxi = {
+    nodes = {
+        { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+        { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+        { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+    },
+}
+
+local function assertPamelaLastMile(name, origin)
+    r = addon.Planner.Plan({
+        origin = origin,
+        player = { faction = "alliance", level = 52 },
+        stops = { viaPamela },
+        taxi = viaPamelaTaxi,
+    })
+    modes, allText = collectModes(r)
+    print("  via " .. name .. ": status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+    check("via " .. name .. " route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+    local ride, idx = rideTo(r, "小帕米拉")
+    check("via " .. name .. " has one ride to 小帕米拉", ride ~= nil and countModes(r, "ride") >= 1, allText)
+    local ridesToPamela = 0
+    local i
+    for i = 1, #(r.legs or {}) do
+        local leg = r.legs[i]
+        if (leg.mode == "walk" or leg.mode == "ride") and leg.to and leg.to.label == "小帕米拉" then
+            ridesToPamela = ridesToPamela + 1
+        end
+    end
+    check("via " .. name .. " does not split the last mile", ridesToPamela == 1, "ridesToPamela=" .. tostring(ridesToPamela) .. " " .. allText)
+    check("via " .. name .. " last mile stays 骑乘前往小帕米拉 (adjacent, no known gate)", ride ~= nil and ride.instruction == "骑乘前往小帕米拉", ride and ride.instruction)
+    check("via " .. name .. " does not invent a 途经 on the last mile", ride ~= nil and not mentions(ride.instruction or "", "途经"), ride and ride.instruction)
+    check("via " .. name .. " last mile has no invented mid-point coords", ride ~= nil and ride.from and ride.to and ride.from.mapId ~= nil and ride.to.mapId == 1423 and ride.to.x == 0.3115 and ride.to.y == 0.7798)
+    return r, allText
+end
+
+assertPamelaLastMile("chillwind-pamela", { mapId = 1422, x = 0.428, y = 0.85 })
+assertPamelaLastMile("aerie-pamela", { mapId = 1425, x = 0.1100, y = 0.4600 })
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1428, x = 0.1456, y = 0.5657 },
+    player = {
+        faction = "alliance",
+        level = 52,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { viaPamela },
+    taxi = {
+        nodes = {
+            { name = "Stormwind", nameCN = "暴风城", isUndiscovered = false },
+            { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+            { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+            { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+            { name = "Menethil Harbor", nameCN = "米奈希尔港", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  via issue32-pamela-display: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via issue32 pamela display still hearths and flies to 冰风岗", r.ok == true and hasMode(modes, "hearth") and hasMode(modes, "flight") and (mentions(allText, "冰风岗") or mentions(allText, "Chillwind")) and not mentions(allText, "鹰巢山") and not mentions(allText, "Aerie Peak"), allText)
+local ride, idx = rideTo(r, "小帕米拉")
+check("via issue32 pamela last mile is a single 骑乘前往小帕米拉", ride ~= nil and ride.mode == "ride" and ride.instruction == "骑乘前往小帕米拉" and not mentions(ride.instruction, "途经"), ride and ride.instruction)
+
+-- (2) 同图直连、没有已知必经点的 walk/ride，不得被假拆。
+r = addon.Planner.Plan({
+    origin = { mapId = 1436, x = 0.30, y = 0.40 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "user:sentinel", source = "user", label = "哨兵岭某处", mapId = 1436, x = 0.564, y = 0.526 } },
+})
+modes, allText = collectModes(r)
+print("  via same-map westfall: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via same-map westfall is ok with one walk/ride", r.ok == true and #(r.legs or {}) == 1 and (r.legs[1].mode == "walk" or r.legs[1].mode == "ride"), table.concat(modes, ","))
+check("via same-map westfall is not fake-split or annotated 途经", r.legs[1].instruction == "步行前往哨兵岭某处" and not mentions(r.legs[1].instruction, "途经"), r.legs[1].instruction)
+
+r = addon.Planner.Plan({
+    contractVersion = "0.1-provisional",
+    player = { faction = "Alliance", uiMapID = 1453, x = 0.5, y = 0.6, level = 20 },
+    stops = { { stopId = "map:cathedral", kind = "map_point", title = "教堂区", uiMapID = 1453, x = 0.52, y = 0.55, hasOfficialCoords = true } },
+})
+check("via same-map stormwind walk stays 步行前往教堂区", r.ok == true and #(r.legs or {}) == 1 and r.legs[1].mode == "walk" and r.legs[1].instruction == "步行前往教堂区" and not mentions(r.legs[1].instruction, "途经"), r.legs and r.legs[1] and r.legs[1].instruction)
+
+-- (3) 暴风城骑乘前往夜色镇（未开通飞点）：区跳 2，必经艾尔文森林。
+-- 现有 0.1 形状下只改 instruction，不把路段拆成带虚构坐标的中途点。
+local swDarkshireNoFp = {
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:darkshire", source = "user", label = "夜色镇", mapId = 1431, x = 0.774, y = 0.444 } },
+}
+r = addon.Planner.Plan(swDarkshireNoFp)
+modes, allText = collectModes(r)
+print("  via sw-darkshire no FP: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via sw-darkshire no FP is ok land ride", r.ok == true and not hasMode(modes, "flight") and not hasMode(modes, "boat") and not hasMode(modes, "tram"), table.concat(modes, ",") .. " " .. allText)
+check("via sw-darkshire no FP keeps two ride legs (not fake-split)", #(r.legs or {}) == 2 and r.legs[1].mode == "ride" and r.legs[2].mode == "ride", "n=" .. tostring(#(r.legs or {})) .. " " .. table.concat(modes, ","))
+check("via sw-darkshire no FP first leg stays same-map to 暴风城", r.legs[1].instruction == "骑乘前往暴风城" and not mentions(r.legs[1].instruction, "途经") and r.legs[1].from.mapId == 1453 and r.legs[1].to.mapId == 1453, r.legs[1].instruction)
+check("via sw-darkshire no FP names 途经艾尔文森林 to 夜色镇", r.legs[2].instruction == "骑乘途经艾尔文森林前往夜色镇", r.legs[2].instruction)
+check("via sw-darkshire no FP does not invent Elwynn coordinates", (r.legs[2].from and r.legs[2].from.mapId == 1453) and (r.legs[2].to and r.legs[2].to.mapId == 1431 and r.legs[2].to.x == 0.774 and r.legs[2].to.y == 0.444) and r.legs[2].estSeconds == nil, "from=" .. tostring(r.legs[2].from and r.legs[2].from.mapId) .. " to=" .. tostring(r.legs[2].to and r.legs[2].to.mapId))
+
+-- 对照：邻区直达（艾尔文→西部荒野为 1 跳）不得无中生有地写途经。
+-- 规划器可能先走进暴风城交通点；只断言「走向西部荒野」那一段
+-- 若两端邻接则不要写途经。若该段实际是暴风城→西部荒野（2 跳，
+-- 必经艾尔文），则必须标明途经，且仍不拆段、不编造坐标。
+r = addon.Planner.Plan({
+    origin = { mapId = 1429, x = 0.42, y = 0.66 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "user:westfall", source = "user", label = "西部荒野某处", mapId = 1436, x = 0.56, y = 0.53 } },
+})
+modes, allText = collectModes(r)
+print("  via elwynn-westfall: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via elwynn-westfall is ok", r.ok == true, tostring(r.status) .. " " .. tostring(r.message))
+local wf, wfIdx = rideTo(r, "西部荒野某处")
+check("via elwynn-westfall has a walk/ride to the destination", wf ~= nil, allText)
+if wf and wf.from and wf.from.mapId == 1429 then
+    check("via adjacent elwynn-westfall leg is not annotated 途经", wf.instruction == "步行前往西部荒野某处" or wf.instruction == "骑乘前往西部荒野某处", wf.instruction)
+elseif wf then
+    check("via elwynn-westfall hop-2 leg names 途经艾尔文森林", mentions(wf.instruction or "", "途经艾尔文森林") and mentions(wf.instruction or "", "西部荒野某处"), wf.instruction)
+end
+
+-- (4) 飞、船、地铁已分路段的保持原样，不把直飞拆成虚构途经点。
+r = addon.Planner.Plan({
+    origin = swDarkshireNoFp.origin,
+    player = { faction = "alliance", level = 40 },
+    stops = swDarkshireNoFp.stops,
+    taxi = {
+        nodes = {
+            { nodeID = 2, name = "Stormwind", uiMapID = 1453, x = 0.716, y = 0.722, isUndiscovered = false },
+            { nodeID = 15, name = "Darkshire", uiMapID = 1431, x = 0.774, y = 0.444, isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  via sw-darkshire with FPs: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via sw-darkshire with FPs still flies", r.ok == true and hasMode(modes, "flight"), table.concat(modes, ",") .. " " .. allText)
+local flightInst, i = nil, 1
+local flightCount = 0
+for i = 1, #(r.legs or {}) do
+    if r.legs[i].mode == "flight" then
+        flightCount = flightCount + 1
+        flightInst = r.legs[i].instruction
+        check("via flight leg is not split with 途经", not mentions(r.legs[i].instruction or "", "途经"), r.legs[i].instruction)
+    end
+end
+check("via sw-darkshire with FPs has a single unsplit flight", flightCount == 1 and flightInst == "在暴风城乘飞往夜色镇", tostring(flightCount) .. " " .. tostring(flightInst))
+
+r = addon.Planner.Plan({
+    origin = { mapId = 1426, x = 0.47, y = 0.52 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:wetlands", source = "user", label = "湿地某处", mapId = 1437, x = 0.50, y = 0.40 } },
+})
+modes, allText = collectModes(r)
+print("  via dun-morogh-wetlands official transit: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via dun-morogh-wetlands keeps tram or boat (not a fake land via chain)", r.ok == true and (hasMode(modes, "tram") or hasMode(modes, "boat")), table.concat(modes, ","))
+local transitUntouched = true
+for i = 1, #(r.legs or {}) do
+    local m = r.legs[i].mode
+    if m == "tram" or m == "boat" or m == "flight" or m == "zeppelin" or m == "portal" then
+        if mentions(r.legs[i].instruction or "", "途经") then
+            transitUntouched = false
+        end
+    end
+end
+check("via official tram/boat/flight instructions are not rewritten with 途经", transitUntouched, allText)
+end)()
+
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)
