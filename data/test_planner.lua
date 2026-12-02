@@ -1533,15 +1533,24 @@ end
 
 -- 1. Cycle-boat copy: stay aboard until Auberdine, not Southshore.
 -- Graph must still be Menethil → Southshore Dock → Auberdine (no direct sailing).
+-- Tanaris → Stormwind with no flight points: after removing the false
+-- Dustwallow–Thousand Needles edge, Theramore is 3 hops away, so the
+-- cheaper official path is the recorded Steamwheedle → Powderfuse boat
+-- and a land ride through Riverglades / Redridge / Elwynn. This is not an
+-- invented sailing. The Menethil cycle stay-aboard cases below are unchanged.
+r = addon.Planner.Plan({
+    origin = { mapId = 1446, x = 0.51, y = 0.29 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+modes, allText = collectModes(r)
+print("  tanaris-sw no fp official boat: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " stay=[" .. stayAboardText(r) .. "]")
+check("tanaris-sw no fp official boat is ok and uses boat", r.ok == true and hasMode(modes, "boat"), tostring(r.status) .. " " .. allText)
+check("tanaris-sw no fp uses the recorded 热砂港→Powderfuse boat", allText:find("热砂港", 1, true) and allText:find("Powderfuse", 1, true), allText)
+check("tanaris-sw no fp last mile names land via 赤脊山 and 艾尔文森林", allText:find("途经赤脊山", 1, true) and allText:find("艾尔文森林", 1, true), allText)
+check("tanaris-sw no fp does not invent a direct 米奈希尔↔奥伯丁 boat", not (allText:find("在米奈希尔港乘船前往奥伯丁", 1, true) or allText:find("在奥伯丁乘船前往米奈希尔港", 1, true)), allText)
+
 local cycleCases = {
-    {
-        name = "tanaris-sw no fp cycle boat",
-        req = {
-            origin = { mapId = 1446, x = 0.51, y = 0.29 },
-            player = { faction = "alliance", level = 40 },
-            stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
-        },
-    },
     {
         name = "wetlands-auberdine no fp cycle boat",
         req = {
@@ -1790,8 +1799,14 @@ modes, allText = collectModes(r)
 print("  chillwind-hinterlands SW open Aerie closed: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
 check("single Hinterlands stop with SW opened is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
 check("single Hinterlands stop with SW opened still rides in", hasMode(modes, "ride") and (mentions(allText, "辛特兰") or mentions(allText, "Hinterlands")), allText)
-check("single Hinterlands stop does not fly just to transfer", not hasMode(modes, "flight"), table.concat(modes, ","))
-check("single Hinterlands stop does not detour via Stormwind for transfers", not textMentionsStormwind(allText), allText)
+-- After removing the false Hinterlands–WPL edge, Chillwind is 2 hops from
+-- the Hinterlands and Southshore (Hillsbrad) is the real 1-hop entrance.
+-- Flying Chillwind → Southshore then riding in is legitimate; a Stormwind
+-- or Ironforge transfer still is not.
+check("single Hinterlands stop does not detour via Stormwind or Ironforge", not textMentionsStormwind(allText) and not mentions(allText, "铁炉堡") and not mentions(allText, "Ironforge"), allText)
+if hasMode(modes, "flight") then
+    check("single Hinterlands stop if it flies goes to 南海镇 not a far hub", mentions(allText, "南海镇") or mentions(allText, "Southshore"), allText)
+end
 
 -- (3) Control: Hinterlands plus Stormwind as a real stop may go via Stormwind.
 r = addon.Planner.Plan({
@@ -2889,7 +2904,7 @@ local wAerie = addon.Planner.TransportRankWeightForTest(issue32If, issue32Aerie,
 local wChill = addon.Planner.TransportRankWeightForTest(issue32If, issue32Chill, "flight")
 print("  issue32 untimed IF flights: aerie=" .. tostring(wAerie) .. " chillwind=" .. tostring(wChill))
 check("issue32 untimed Ironforge flights are not ranked by land ZoneHops", type(wAerie) == "number" and wAerie == wChill, "aerie=" .. tostring(wAerie) .. " chillwind=" .. tostring(wChill))
-check("issue32 Hinterlands and WPL last miles are both 1 hop", addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地") == 1 and addon.Planner.TestZoneHops("西瘟疫之地", "东瘟疫之地") == 1)
+check("issue32 Hinterlands last mile is 3 hops and WPL is 1 hop", addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地") == 3 and addon.Planner.TestZoneHops("西瘟疫之地", "东瘟疫之地") == 1, "hinterlands=" .. tostring(addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地")) .. " wpl=" .. tostring(addon.Planner.TestZoneHops("西瘟疫之地", "东瘟疫之地")))
 
 local issue32Taxi = {
     nodes = {
@@ -2924,18 +2939,38 @@ local issue32Pamela = {
     y = 0.7798,
 }
 if addon.Planner.LandFallbackRankYardsForTest then
+    local hopsAerie = addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地")
+    local hopsChill = addon.Planner.TestZoneHops("西瘟疫之地", "东瘟疫之地")
+    local widthsAerie = addon.Planner.FeederZoneWidthsForHopsForTest(hopsAerie)
+    local widthsChill = addon.Planner.FeederZoneWidthsForHopsForTest(hopsChill)
     local yardsAerie = addon.Planner.LandFallbackRankYardsForTest(
         { mapId = 1425, x = 0.1100, y = 0.4600, label = "鹰巢山" },
         { mapId = 1423, x = 0.3115, y = 0.7798, label = "小帕米拉" },
-        1
+        widthsAerie
     )
     local yardsChill = addon.Planner.LandFallbackRankYardsForTest(
         { mapId = 1422, x = 0.428, y = 0.85, label = "冰风岗" },
         { mapId = 1423, x = 0.3115, y = 0.7798, label = "小帕米拉" },
+        widthsChill
+    )
+    print("  issue32 last-mile yards: aerie=" .. tostring(yardsAerie) .. " chillwind=" .. tostring(yardsChill) .. " hopsAerie=" .. tostring(hopsAerie) .. " hopsChill=" .. tostring(hopsChill))
+    check("issue32 Chillwind last mile ranks closer than Aerie Peak by hop count", type(yardsChill) == "number" and type(yardsAerie) == "number" and yardsChill < yardsAerie, "chillwind=" .. tostring(yardsChill) .. " aerie=" .. tostring(yardsAerie))
+    local yFar = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1425, x = 0.0, y = 0.0 },
+        { mapId = 1423, x = 1.0, y = 1.0 },
         1
     )
-    print("  issue32 last-mile yards: aerie=" .. tostring(yardsAerie) .. " chillwind=" .. tostring(yardsChill))
-    check("issue32 Chillwind last mile ranks closer than Aerie Peak", type(yardsChill) == "number" and type(yardsAerie) == "number" and yardsChill < yardsAerie, "chillwind=" .. tostring(yardsChill) .. " aerie=" .. tostring(yardsAerie))
+    local yNear = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1422, x = 0.5, y = 0.5 },
+        { mapId = 1423, x = 0.5, y = 0.5 },
+        1
+    )
+    local yNorth = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1425, x = 0.1100, y = 0.4600 },
+        { mapId = 1423, x = 0.25, y = 0.25 },
+        1
+    )
+    check("issue32 cross-map yards ignore stacked 01 coordinates", type(yFar) == "number" and yFar == yNear and yFar == yNorth, "far=" .. tostring(yFar) .. " near=" .. tostring(yNear) .. " north=" .. tostring(yNorth))
     local widths2 = addon.Planner.FeederZoneWidthsForHopsForTest(2)
     local yards1 = addon.Planner.LandFallbackRankYardsForTest(
         { mapId = 1425, x = 0.0, y = 0.0 },
@@ -2947,7 +2982,23 @@ if addon.Planner.LandFallbackRankYardsForTest then
         { mapId = 1423, x = 0.5, y = 0.5 },
         widths2
     )
-    check("issue32 same-hop residual cannot invert a 2-hop feeder", type(yards1) == "number" and type(yards2) == "number" and yards1 < yards2, "1hop-far=" .. tostring(yards1) .. " 2hop=" .. tostring(yards2) .. " widths2=" .. tostring(widths2))
+    check("issue32 1-hop cross-map yards stay below a 2-hop feeder", type(yards1) == "number" and type(yards2) == "number" and yards1 < yards2, "1hop=" .. tostring(yards1) .. " 2hop=" .. tostring(yards2) .. " widths2=" .. tostring(widths2))
+    local ysShort = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1423, x = 0.1, y = 0.1 },
+        { mapId = 1423, x = 0.2, y = 0.2 },
+        1
+    )
+    local ysLong = addon.Planner.LandFallbackRankYardsForTest(
+        { mapId = 1423, x = 0.1, y = 0.1 },
+        { mapId = 1423, x = 0.9, y = 0.9 },
+        1
+    )
+    check("issue32 same-map land yards still use real YardDistance01", type(ysShort) == "number" and type(ysLong) == "number" and ysShort < ysLong, "short=" .. tostring(ysShort) .. " long=" .. tostring(ysLong))
+    addon.Planner.SetMapInfo(9101, { mapId = 9101, zone = "AsymFrom", widthYards = 1000, heightYards = 1000 })
+    addon.Planner.SetMapInfo(9102, { mapId = 9102, zone = "AsymTo", widthYards = 8000, heightYards = 8000 })
+    local yAB = addon.Planner.LandFallbackRankYardsForTest({ mapId = 9101, x = 0.0, y = 0.0 }, { mapId = 9102, x = 1.0, y = 1.0 }, 1)
+    local yBA = addon.Planner.LandFallbackRankYardsForTest({ mapId = 9102, x = 1.0, y = 1.0 }, { mapId = 9101, x = 0.0, y = 0.0 }, 1)
+    check("issue32 cross-map yards are symmetric across map sizes", type(yAB) == "number" and yAB == yBA, "A->B=" .. tostring(yAB) .. " B->A=" .. tostring(yBA))
 end
 
 r = addon.Planner.Plan({
@@ -2969,6 +3020,35 @@ check("issue32 uses hearth back to Ironforge", hasMode(modes, "hearth") and (men
 check("issue32 flies to 冰风岗 after hearth", hasMode(modes, "flight") and (mentions(allText, "冰风岗") or mentions(allText, "Chillwind")), allText)
 check("issue32 does not fly to 鹰巢山", not mentions(allText, "鹰巢山") and not mentions(allText, "Aerie Peak"), allText)
 check("issue32 does not invent 法霍德要塞 into the route", not mentions(allText, "法霍德"), allText)
+
+-- Northern Eastern Plaguelands (e.g. near Stratholme at 0.25, 0.25).
+-- After the adjacency fix, Aerie Peak is 3 hops and Chillwind is 1 hop,
+-- so the flight must still go to Chillwind even without stacked 01 residuals.
+r = addon.Planner.Plan({
+    origin = { mapId = 1428, x = 0.1456, y = 0.5657 },
+    player = {
+        faction = "alliance",
+        level = 52,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { {
+        id = "quest:epl-north",
+        source = "quest_turnin",
+        label = "东瘟疫北部",
+        mapId = 1423,
+        x = 0.25,
+        y = 0.25,
+    } },
+    taxi = issue32Taxi,
+})
+modes, allText = collectModes(r)
+print("  issue32 epl-north: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("issue32 epl-north route is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("issue32 epl-north uses hearth back to Ironforge", hasMode(modes, "hearth") and (mentions(allText, "铁炉堡") or mentions(allText, "Ironforge")), allText)
+check("issue32 epl-north flies to 冰风岗 not 鹰巢山", hasMode(modes, "flight") and (mentions(allText, "冰风岗") or mentions(allText, "Chillwind")) and not mentions(allText, "鹰巢山") and not mentions(allText, "Aerie Peak"), allText)
+check("issue32 epl-north does not invent 法霍德要塞 into the route", not mentions(allText, "法霍德"), allText)
 
 -- Control: only Ironforge + Chillwind opened, same destination.
 r = addon.Planner.Plan({
@@ -3021,8 +3101,13 @@ end)()
 check("via hops 暴风城 to 暮色森林 is 2", addon.Planner.TestZoneHops("暴风城", "暮色森林") == 2)
 check("via hops 丹莫罗 to 湿地 is 2", addon.Planner.TestZoneHops("丹莫罗", "湿地") == 2)
 check("via hops 西瘟疫之地 to 东瘟疫之地 is 1", addon.Planner.TestZoneHops("西瘟疫之地", "东瘟疫之地") == 1)
-check("via hops 辛特兰 to 东瘟疫之地 is 1", addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地") == 1)
+check("via hops 希尔斯布莱德 to 辛特兰 is 1", addon.Planner.TestZoneHops("希尔斯布莱德丘陵", "辛特兰") == 1)
+check("via hops 辛特兰 to 东瘟疫之地 is 3", addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地") == 3, tostring(addon.Planner.TestZoneHops("辛特兰", "东瘟疫之地")))
 check("via hops 希尔斯布莱德 to 东瘟疫之地 is 2", addon.Planner.TestZoneHops("希尔斯布莱德丘陵", "东瘟疫之地") == 2)
+check("via hops 黑海岸 to 费伍德森林 is 2", addon.Planner.TestZoneHops("黑海岸", "费伍德森林") == 2, tostring(addon.Planner.TestZoneHops("黑海岸", "费伍德森林")))
+check("via hops 尘泥沼泽 to 千针石林 is 2", addon.Planner.TestZoneHops("尘泥沼泽", "千针石林") == 2, tostring(addon.Planner.TestZoneHops("尘泥沼泽", "千针石林")))
+check("via hops 菲拉斯 to 希利苏斯 is 4", addon.Planner.TestZoneHops("菲拉斯", "希利苏斯") == 4, tostring(addon.Planner.TestZoneHops("菲拉斯", "希利苏斯")))
+check("via hops 赤脊山 to 悲伤沼泽 is not a 1-hop mountain cut", addon.Planner.TestZoneHops("赤脊山", "悲伤沼泽") ~= 1, tostring(addon.Planner.TestZoneHops("赤脊山", "悲伤沼泽")))
 
 if addon.Planner.TestZonePath then
     local function pathEq(got, expect)
@@ -3045,6 +3130,16 @@ if addon.Planner.TestZonePath then
     check("via path 西瘟疫 to 东瘟疫 is adjacent (no intermediate)", pathEq(pWPL, { "western plaguelands", "eastern plaguelands" }), table.concat(pWPL or {}, ","))
     local pHB = addon.Planner.TestZonePath("希尔斯布莱德丘陵", "东瘟疫之地")
     check("via path 希尔斯布莱德 to 东瘟疫 goes through western plaguelands", pathEq(pHB, { "hillsbrad foothills", "western plaguelands", "eastern plaguelands" }), table.concat(pHB or {}, ","))
+    local pHinter = addon.Planner.TestZonePath("辛特兰", "东瘟疫之地")
+    check("via path 辛特兰 to 东瘟疫 goes through hillsbrad and western plaguelands", pathEq(pHinter, { "the hinterlands", "hillsbrad foothills", "western plaguelands", "eastern plaguelands" }), table.concat(pHinter or {}, ","))
+    local pHBHinter = addon.Planner.TestZonePath("希尔斯布莱德丘陵", "辛特兰")
+    check("via path 希尔斯布莱德 to 辛特兰 is adjacent (no arathi)", pathEq(pHBHinter, { "hillsbrad foothills", "the hinterlands" }), table.concat(pHBHinter or {}, ","))
+    local pDSFel = addon.Planner.TestZonePath("黑海岸", "费伍德森林")
+    check("via path 黑海岸 to 费伍德 goes through ashenvale", pathEq(pDSFel, { "darkshore", "ashenvale", "felwood" }), table.concat(pDSFel or {}, ","))
+    local pDust = addon.Planner.TestZonePath("尘泥沼泽", "千针石林")
+    check("via path 尘泥沼泽 to 千针石林 goes through the barrens", pathEq(pDust, { "dustwallow marsh", "the barrens", "thousand needles" }), table.concat(pDust or {}, ","))
+    local pFer = addon.Planner.TestZonePath("菲拉斯", "希利苏斯")
+    check("via path 菲拉斯 to 希利苏斯 goes through needles, tanaris, un'goro", pathEq(pFer, { "feralas", "thousand needles", "tanaris", "un'goro crater", "silithus" }), table.concat(pFer or {}, ","))
     local pSame = addon.Planner.TestZonePath("艾尔文森林", "Elwynn Forest")
     check("via path same zone is a single hop-0 entry", pathEq(pSame, { "elwynn forest" }), table.concat(pSame or {}, ","))
     check("via path unknown zone is nil", addon.Planner.TestZonePath("艾尔文森林", "不存在的区域xyz") == nil)
@@ -3073,10 +3168,11 @@ local function rideTo(result, label)
     return nil, nil
 end
 
--- (1) 鹰巢山 / 冰风岗骑乘前往小帕米拉。规划器邻接表里辛特兰、
--- 西瘟疫之地与东瘟疫之地都是 1 跳直连，交通包也没有已核实关隘
--- 坐标，因此不得编造途经点或把最后一公里假拆；仍应是一条
--- 「骑乘前往小帕米拉」。Issue #32 的完整炉石路线同样如此。
+-- (1) 冰风岗在西瘟疫，到东瘟疫仍是邻区 1 跳，最后一公里保持
+-- 「骑乘前往小帕米拉」，不得编造关隘坐标或假拆。鹰巢山在辛特兰，
+-- 到东瘟疫是 3 跳（途经希尔斯布莱德丘陵、西瘟疫之地），仍是单段
+-- 骑乘，只改 instruction，不拆段、不编造中途坐标。Issue #32 的
+-- 完整炉石路线仍飞冰风岗，最后一公里保持邻区文案。
 local viaPamela = {
     id = "quest:5142",
     source = "quest_turnin",
@@ -3094,7 +3190,7 @@ local viaPamelaTaxi = {
     },
 }
 
-local function assertPamelaLastMile(name, origin)
+local function assertPamelaLastMile(name, origin, expectInstruction)
     r = addon.Planner.Plan({
         origin = origin,
         player = { faction = "alliance", level = 52 },
@@ -3115,14 +3211,29 @@ local function assertPamelaLastMile(name, origin)
         end
     end
     check("via " .. name .. " does not split the last mile", ridesToPamela == 1, "ridesToPamela=" .. tostring(ridesToPamela) .. " " .. allText)
-    check("via " .. name .. " last mile stays 骑乘前往小帕米拉 (adjacent, no known gate)", ride ~= nil and ride.instruction == "骑乘前往小帕米拉", ride and ride.instruction)
-    check("via " .. name .. " does not invent a 途经 on the last mile", ride ~= nil and not mentions(ride.instruction or "", "途经"), ride and ride.instruction)
+    check("via " .. name .. " last mile instruction", ride ~= nil and ride.instruction == expectInstruction, ride and ride.instruction)
     check("via " .. name .. " last mile has no invented mid-point coords", ride ~= nil and ride.from and ride.to and ride.from.mapId ~= nil and ride.to.mapId == 1423 and ride.to.x == 0.3115 and ride.to.y == 0.7798)
     return r, allText
 end
 
-assertPamelaLastMile("chillwind-pamela", { mapId = 1422, x = 0.428, y = 0.85 })
-assertPamelaLastMile("aerie-pamela", { mapId = 1425, x = 0.1100, y = 0.4600 })
+assertPamelaLastMile("chillwind-pamela", { mapId = 1422, x = 0.428, y = 0.85 }, "骑乘前往小帕米拉")
+-- Only Aerie Peak is opened (Ironforge stays closed): the last mile is the
+-- 3-hop land ride through Hillsbrad and Western Plaguelands, not a hop to
+-- Chillwind. When Chillwind is also open, Issue #32 still flies there.
+-- Ironforge is left closed so an untimed official detour cannot outrank
+-- the direct land ride; Phase 3 keeps its cross-zone floor so tram/boat
+-- paths are not undercut.
+local viaAerieOnlyTaxi = {
+    nodes = {
+        { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+    },
+}
+do
+    local savedTaxi = viaPamelaTaxi
+    viaPamelaTaxi = viaAerieOnlyTaxi
+    assertPamelaLastMile("aerie-pamela", { mapId = 1425, x = 0.1100, y = 0.4600 }, "骑乘途经希尔斯布莱德丘陵、西瘟疫之地前往小帕米拉")
+    viaPamelaTaxi = savedTaxi
+end
 
 r = addon.Planner.Plan({
     origin = { mapId = 1428, x = 0.1456, y = 0.5657 },
@@ -3169,7 +3280,9 @@ r = addon.Planner.Plan({
 check("via same-map stormwind walk stays 步行前往教堂区", r.ok == true and #(r.legs or {}) == 1 and r.legs[1].mode == "walk" and r.legs[1].instruction == "步行前往教堂区" and not mentions(r.legs[1].instruction, "途经"), r.legs and r.legs[1] and r.legs[1].instruction)
 
 -- (3) 暴风城骑乘前往夜色镇（未开通飞点）：区跳 2，必经艾尔文森林。
--- 现有 0.1 形状下只改 instruction，不把路段拆成带虚构坐标的中途点。
+-- 不得把暴风城交通节点当成无意义的同图中转（「骑乘前往暴风城」
+-- 再接一条接驳骑乘）。走 Phase 3 直达，现有 0.1 形状下只改
+-- instruction，不把路段拆成带虚构坐标的中途点。
 local swDarkshireNoFp = {
     origin = { mapId = 1453, x = 0.50, y = 0.60 },
     player = { faction = "alliance", level = 40 },
@@ -3179,10 +3292,10 @@ r = addon.Planner.Plan(swDarkshireNoFp)
 modes, allText = collectModes(r)
 print("  via sw-darkshire no FP: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
 check("via sw-darkshire no FP is ok land ride", r.ok == true and not hasMode(modes, "flight") and not hasMode(modes, "boat") and not hasMode(modes, "tram"), table.concat(modes, ",") .. " " .. allText)
-check("via sw-darkshire no FP keeps two ride legs (not fake-split)", #(r.legs or {}) == 2 and r.legs[1].mode == "ride" and r.legs[2].mode == "ride", "n=" .. tostring(#(r.legs or {})) .. " " .. table.concat(modes, ","))
-check("via sw-darkshire no FP first leg stays same-map to 暴风城", r.legs[1].instruction == "骑乘前往暴风城" and not mentions(r.legs[1].instruction, "途经") and r.legs[1].from.mapId == 1453 and r.legs[1].to.mapId == 1453, r.legs[1].instruction)
-check("via sw-darkshire no FP names 途经艾尔文森林 to 夜色镇", r.legs[2].instruction == "骑乘途经艾尔文森林前往夜色镇", r.legs[2].instruction)
-check("via sw-darkshire no FP does not invent Elwynn coordinates", (r.legs[2].from and r.legs[2].from.mapId == 1453) and (r.legs[2].to and r.legs[2].to.mapId == 1431 and r.legs[2].to.x == 0.774 and r.legs[2].to.y == 0.444) and r.legs[2].estSeconds == nil, "from=" .. tostring(r.legs[2].from and r.legs[2].from.mapId) .. " to=" .. tostring(r.legs[2].to and r.legs[2].to.mapId))
+check("via sw-darkshire no FP is a single ride", #(r.legs or {}) == 1 and r.legs[1].mode == "ride", "n=" .. tostring(#(r.legs or {})) .. " " .. table.concat(modes, ","))
+check("via sw-darkshire no FP names 途经艾尔文森林 to 夜色镇", r.legs[1].instruction == "骑乘途经艾尔文森林前往夜色镇", r.legs[1] and r.legs[1].instruction)
+check("via sw-darkshire no FP does not insert 骑乘前往暴风城", not mentions(allText, "骑乘前往暴风城"), allText)
+check("via sw-darkshire no FP does not invent Elwynn coordinates", (r.legs[1].from and r.legs[1].from.mapId == 1453 and r.legs[1].from.x == 0.50 and r.legs[1].from.y == 0.60) and (r.legs[1].to and r.legs[1].to.mapId == 1431 and r.legs[1].to.x == 0.774 and r.legs[1].to.y == 0.444) and r.legs[1].estSeconds == nil, "from=" .. tostring(r.legs[1].from and r.legs[1].from.mapId) .. " to=" .. tostring(r.legs[1].to and r.legs[1].to.mapId))
 
 -- 对照：邻区直达（艾尔文→西部荒野为 1 跳）不得无中生有地写途经。
 -- 规划器可能先走进暴风城交通点；只断言「走向西部荒野」那一段
@@ -3248,6 +3361,84 @@ for i = 1, #(r.legs or {}) do
     end
 end
 check("via official tram/boat/flight instructions are not rewritten with 途经", transitUntouched, allText)
+
+-- 希尔斯布莱德 ↔ 辛特兰现为邻区，不得再写成「途经阿拉希高地」。
+local hbLegs = {
+    {
+        mode = "ride",
+        from = { mapId = 1424, x = 0.50, y = 0.50, label = "起点" },
+        to = { mapId = 1425, x = 0.30, y = 0.50, label = "辛特兰" },
+        instruction = "骑乘前往辛特兰",
+    },
+}
+addon.Planner.AnnotateLandViaInstructions(hbLegs)
+check("via hillsbrad-hinterlands stays adjacent with no 途经阿拉希", hbLegs[1].instruction == "骑乘前往辛特兰" and not mentions(hbLegs[1].instruction, "阿拉希"), hbLegs[1].instruction)
+
+-- P2: 跨区步行/骑乘的一端若尚未绑定 uiMapID，途经文案回退到内部区名。
+local unboundVia = {
+    {
+        mode = "ride",
+        from = { label = "鹰巢山", mapId = nil, x = 0.1100, y = 0.4600 },
+        to = { label = "小帕米拉", mapId = nil, x = 0.3115, y = 0.7798 },
+        instruction = "骑乘前往小帕米拉",
+        _fromZone = "辛特兰",
+        _toZone = "东瘟疫之地",
+    },
+}
+addon.Planner.AnnotateLandViaInstructions(unboundVia)
+check("via unbound mapId falls back to internal zone names", unboundVia[1].instruction == "骑乘途经希尔斯布莱德丘陵、西瘟疫之地前往小帕米拉", unboundVia[1].instruction)
+check("via internal zone names are stripped from the 0.1 leg", unboundVia[1]._fromZone == nil and unboundVia[1]._toZone == nil, "fromZone=" .. tostring(unboundVia[1]._fromZone) .. " toZone=" .. tostring(unboundVia[1]._toZone))
+
+-- Integration: 辛特兰未绑定 uiMapID、快照也没有 uiMapID 时，从铁炉堡
+-- 只开通鹰巢山飞到小帕米拉，最后一公里仍应标出途经区。
+local savedMapsForP2 = {}
+local zk, zv
+for zk, zv in pairs(TEST_ZONE_MAPS) do
+    savedMapsForP2[zk] = zv
+end
+addon.Planner.ClearMapInfo()
+local mapsNoHinter = {}
+for zk, zv in pairs(TEST_ZONE_MAPS) do
+    if zk ~= "The Hinterlands" and zk ~= "辛特兰" then
+        mapsNoHinter[zk] = zv
+    end
+end
+addon.Planner.SetTestZoneMaps(mapsNoHinter)
+r = addon.Planner.Plan({
+    origin = { mapId = 1428, x = 0.1456, y = 0.5657 },
+    player = {
+        faction = "alliance",
+        level = 52,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = { viaPamela },
+    taxi = {
+        nodes = {
+            { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+            { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+        },
+    },
+})
+modes, allText = collectModes(r)
+print("  via aerie-pamela unbound hinterlands map: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via aerie-pamela unbound hinterlands still flies to 鹰巢山", r.ok == true and hasMode(modes, "flight") and (mentions(allText, "鹰巢山") or mentions(allText, "Aerie Peak")), allText)
+local rideUnbound = rideTo(r, "小帕米拉")
+check("via aerie-pamela unbound hinterlands last mile still names 途经", rideUnbound ~= nil and rideUnbound.instruction == "骑乘途经希尔斯布莱德丘陵、西瘟疫之地前往小帕米拉", rideUnbound and rideUnbound.instruction)
+check("via aerie-pamela unbound hinterlands does not leak _fromZone", rideUnbound ~= nil and rideUnbound._fromZone == nil and rideUnbound._toZone == nil)
+addon.Planner.ClearMapInfo()
+addon.Planner.SetTestZoneMaps(savedMapsForP2)
+
+-- 合法接驳不回归：丹莫罗无飞点去暴风城仍走铁炉堡矿道地铁。
+r = addon.Planner.Plan({
+    origin = { mapId = 1426, x = 0.47, y = 0.52 },
+    player = { faction = "alliance", level = 20 },
+    stops = { { id = "user:sw", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+})
+modes, allText = collectModes(r)
+print("  via dun-morogh to stormwind no FP: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via dun-morogh to stormwind still uses the Deeprun Tram", r.ok == true and hasMode(modes, "tram") and mentions(allText, "地铁"), table.concat(modes, ",") .. " " .. allText)
 end)()
 
 
