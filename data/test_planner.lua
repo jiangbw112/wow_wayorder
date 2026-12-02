@@ -3297,6 +3297,23 @@ check("via sw-darkshire no FP names 途经艾尔文森林 to 夜色镇", r.legs[
 check("via sw-darkshire no FP does not insert 骑乘前往暴风城", not mentions(allText, "骑乘前往暴风城"), allText)
 check("via sw-darkshire no FP does not invent Elwynn coordinates", (r.legs[1].from and r.legs[1].from.mapId == 1453 and r.legs[1].from.x == 0.50 and r.legs[1].from.y == 0.60) and (r.legs[1].to and r.legs[1].to.mapId == 1431 and r.legs[1].to.x == 0.774 and r.legs[1].to.y == 0.444) and r.legs[1].estSeconds == nil, "from=" .. tostring(r.legs[1].from and r.legs[1].from.mapId) .. " to=" .. tostring(r.legs[1].to and r.legs[1].to.mapId))
 
+-- 反向：夜色镇无飞点 → 暴风城教堂区无飞点。不得先接驳到暴风城飞点
+-- 再同图走到教堂区（旧实现会放行 feeder → 静态节点 → 虚拟终点的
+-- 纯地面拼接，总权低于 Phase 3 直达）。应走单段 Phase 3 直达。
+local darkshireSwNoFp = {
+    origin = { mapId = 1431, x = 0.774, y = 0.444 },
+    player = { faction = "alliance", level = 40 },
+    stops = { { id = "user:cathedral", source = "user", label = "暴风城教堂区", mapId = 1453, x = 0.50, y = 0.60 } },
+}
+r = addon.Planner.Plan(darkshireSwNoFp)
+modes, allText = collectModes(r)
+print("  via darkshire-sw no FP: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
+check("via darkshire-sw no FP is ok land ride", r.ok == true and not hasMode(modes, "flight") and not hasMode(modes, "boat") and not hasMode(modes, "tram"), table.concat(modes, ",") .. " " .. allText)
+check("via darkshire-sw no FP is a single ride", #(r.legs or {}) == 1 and r.legs[1].mode == "ride", "n=" .. tostring(#(r.legs or {})) .. " " .. table.concat(modes, ","))
+check("via darkshire-sw no FP names 途经艾尔文森林 to 暴风城教堂区", r.legs[1].instruction == "骑乘途经艾尔文森林前往暴风城教堂区", r.legs[1] and r.legs[1].instruction)
+check("via darkshire-sw no FP does not detour through the Stormwind flight point", not mentions(allText, "骑乘前往暴风城教堂区") and not (r.legs[1] and r.legs[1].to and r.legs[1].to.x == 0.716 and r.legs[1].to.y == 0.722), allText)
+check("via darkshire-sw no FP does not invent Elwynn coordinates", (r.legs[1].from and r.legs[1].from.mapId == 1431 and r.legs[1].from.x == 0.774 and r.legs[1].from.y == 0.444) and (r.legs[1].to and r.legs[1].to.mapId == 1453 and r.legs[1].to.x == 0.50 and r.legs[1].to.y == 0.60) and r.legs[1].estSeconds == nil, "from=" .. tostring(r.legs[1].from and r.legs[1].from.mapId) .. " to=" .. tostring(r.legs[1].to and r.legs[1].to.mapId))
+
 -- 对照：邻区直达（艾尔文→西部荒野为 1 跳）不得无中生有地写途经。
 -- 规划器可能先走进暴风城交通点；只断言「走向西部荒野」那一段
 -- 若两端邻接则不要写途经。若该段实际是暴风城→西部荒野（2 跳，
