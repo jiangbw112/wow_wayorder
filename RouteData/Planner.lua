@@ -1238,16 +1238,45 @@ end
 
 -- arrivedKind is how we reached nodeId. locked is GroundLockedTransitFrom
 -- for this search source.
--- 1. After a Phase 2 feeder walk, the next edge must be official transit
---    (or this node is the destination and we stop). Ordinary walk/ride
---    may not continue through the node.
+-- 1. After a Phase 2 feeder walk, the next edge must be official transit,
+--    or a short adjacent (1 zone-width) feeder into a city followed by a
+--    same-map last mile to a virtual (Dun Morogh → Ironforge → 大锻炉).
+--    A longer feeder plus a same-map last mile (Duskwood → Stormwind FP
+--    → cathedral, 3 zone widths) would undercut Phase 3 and is blocked.
+--    A legal last mile after flight, boat, or tram arrives as "transit".
+--    If this node is already the destination, the search stops.
 -- 2. After ordinary ground into a static transit node, a feeder walk may
 --    not continue through that node without boarding official transit.
 --    Virtuals may still take a feeder out to a transit node.
 -- 3. A later official-transit return (e.g. tram to Ironforge and back)
 --    must not "launder" arrival kind to unlock a feeder from a transit
 --    node the source can already walk to.
-local function FeederSplicingBlocked(graph, nodeId, arrivedKind, nextEdge, locked, nextNodeId)
+-- 4. The same return must not unlock a last-mile walk/ride either.
+--    Phase 3 keeps a CROSS_ZONE_WALK_ZONES floor so official transit
+--    stays preferred; a tram or boat loop is therefore cheaper than
+--    direct land and would win if a feeder arrival plus a return trip
+--    could then walk to the destination. TransitLaunderGroundBlocked
+--    compares costs: a later, more expensive transit arrival at a node
+--    already reached by feeder or ordinary ground cannot take a ground
+--    next edge. A cheaper official arrival (flight/tram/boat that beat
+--    the feeder) still allows the legal last mile.
+
+-- True when nextEdge is a same-map walk/ride from a transit node to a
+-- virtual stop (the in-city last mile).
+local function IsSameMapVirtualLastMile(graph, nextEdge, nextNodeId)
+    if not nextEdge or not IsGroundMode(nextEdge.mode) then
+        return false
+    end
+    local toMeta = graph and graph.nodes and nextNodeId and graph.nodes[nextNodeId]
+    if not (toMeta and toMeta.kind == "virtual") then
+        return false
+    end
+    local fromMap = nextEdge.from and nextEdge.from.mapId
+    local toMap = nextEdge.to and nextEdge.to.mapId
+    return fromMap ~= nil and fromMap == toMap
+end
+
+local function FeederSplicingBlocked(graph, nodeId, arrivedKind, nextEdge, locked, nextNodeId, prevEdge)
     if not nextEdge then
         return false
     end
@@ -1259,11 +1288,14 @@ local function FeederSplicingBlocked(graph, nodeId, arrivedKind, nextEdge, locke
             return false
         end
         if IsGroundMode(nextEdge.mode) then
-            -- "或已到达目的地": a last-mile walk/ride/feeder to a virtual
-            -- stop is allowed. Continuing through to another static node
-            -- without boarding official transit is not.
-            local toMeta = graph and graph.nodes and nextNodeId and graph.nodes[nextNodeId]
-            if toMeta and toMeta.kind == "virtual" then
+            -- Narrow exception: adjacent 1-width feeder + same-map last mile.
+            -- Literal "block every ground edge after a feeder" would also
+            -- drop Dun Morogh → Ironforge → 大锻炉 onto a Phase 3 floor
+            -- that no longer names 铁炉堡, and would send Duskwood through
+            -- a tram loop unless TransitLaunderGroundBlocked is also on.
+            if prevEdge and prevEdge._feederWalk
+                and (prevEdge._feederZones or 0) <= TRANSIT_FEEDER_ZONES
+                and IsSameMapVirtualLastMile(graph, nextEdge, nextNodeId) then
                 return false
             end
             return true
@@ -1274,6 +1306,23 @@ local function FeederSplicingBlocked(graph, nodeId, arrivedKind, nextEdge, locke
         return IsStaticTransitGraphNode(graph, nodeId)
     end
     return false
+end
+
+-- arrivedKind is "transit" at nodeId, cost is the cost of this arrival,
+-- and bestNonTransitCost[nodeId] is the best feeder/ground arrival found
+-- so far. If a cheaper or equal non-transit arrival already exists, this
+-- official-transit visit is a laundering loop, not a useful landing, and
+-- a further walk/ride must not continue. A cheaper official arrival still
+-- allows the last mile (flight into Chillwind, tram into Stormwind).
+local function TransitLaunderGroundBlocked(arrivedKind, nextEdge, nodeId, bestNonTransitCost, currentCost)
+    if arrivedKind ~= "transit" or not nextEdge or not IsGroundMode(nextEdge.mode) then
+        return false
+    end
+    local prior = bestNonTransitCost and nodeId and bestNonTransitCost[nodeId]
+    if prior == nil or currentCost == nil then
+        return false
+    end
+    return prior <= currentCost
 end
 
 local function TransferExtra(prevEdge, nextEdge, transferPenalty)
@@ -1318,7 +1367,7 @@ local function ReachableFrom(graph, src)
         return reached
     end
     local locked = GroundLockedTransitFrom(graph, src)
-    local q, head = { { id = src, coordless = false, arrivedKind = "start" } }, 1
+    local q, head = { { id = src, coordless = false, arrivedKind = "start", edge = nil } }, 1
     local seen = {}
     seen[src .. "\1" .. "0" .. "\1" .. "start"] = true
     while head <= #q do
@@ -1331,13 +1380,13 @@ local function ReachableFrom(graph, src)
             local edge = item.edge
             local nextCoordless = not not (edge and edge._coordlessWalk)
             if not (cur.coordless and nextCoordless)
-                and not FeederSplicingBlocked(graph, cur.id, cur.arrivedKind, edge, locked, item.to) then
+                and not FeederSplicingBlocked(graph, cur.id, cur.arrivedKind, edge, locked, item.to, cur.edge) then
                 local nextKind = ArrivalKind(edge)
                 local sk = item.to .. "\1" .. (nextCoordless and "1" or "0") .. "\1" .. nextKind
                 if not seen[sk] then
                     seen[sk] = true
                     reached[item.to] = true
-                    q[#q + 1] = { id = item.to, coordless = nextCoordless, arrivedKind = nextKind }
+                    q[#q + 1] = { id = item.to, coordless = nextCoordless, arrivedKind = nextKind, edge = edge }
                 end
             end
         end
@@ -1363,6 +1412,7 @@ local function Dijkstra(graph, src, transferPenalty)
     local distS, prevS, prevEdgeS, nodeOf, coordlessOf, arrivedOf = {}, {}, {}, {}, {}, {}
     local seen = {}
     local locked = GroundLockedTransitFrom(graph, src)
+    local bestNonTransitCost = {}
     local startKey = StateKey(src, false, nil, nil, transferPenalty, "start")
     distS[startKey] = 0
     nodeOf[startKey] = src
@@ -1391,6 +1441,11 @@ local function Dijkstra(graph, src, transferPenalty)
         end
         local arrivedCoordless = not not coordlessOf[best]
         local arrivedKind = arrivedOf[best] or "start"
+        if arrivedKind == "feeder" or arrivedKind == "ground" then
+            if bestNonTransitCost[bestNode] == nil or bestD < bestNonTransitCost[bestNode] then
+                bestNonTransitCost[bestNode] = bestD
+            end
+        end
         local prevEdge = prevEdgeS[best]
         local adj = graph.adj[bestNode] or {}
         local i
@@ -1399,9 +1454,15 @@ local function Dijkstra(graph, src, transferPenalty)
             local edge = item.edge or {}
             local nextCoordless = not not edge._coordlessWalk
             if not (arrivedCoordless and nextCoordless)
-                and not FeederSplicingBlocked(graph, bestNode, arrivedKind, edge, locked, item.to) then
+                and not FeederSplicingBlocked(graph, bestNode, arrivedKind, edge, locked, item.to, prevEdge)
+                and not TransitLaunderGroundBlocked(arrivedKind, edge, bestNode, bestNonTransitCost, bestD) then
                 local nd = bestD + (edge._weight or 0) + TransferExtra(prevEdge, edge, transferPenalty)
                 local nextKind = ArrivalKind(edge)
+                if nextKind == "feeder" or nextKind == "ground" then
+                    if bestNonTransitCost[item.to] == nil or nd < bestNonTransitCost[item.to] then
+                        bestNonTransitCost[item.to] = nd
+                    end
+                end
                 local sk = StateKey(item.to, nextCoordless, edge.mode, edge.cycleId, transferPenalty, nextKind)
                 if distS[sk] == nil or nd < distS[sk] then
                     distS[sk] = nd
@@ -2770,6 +2831,8 @@ local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profi
                             -- a transit node without boarding official transit.
                             e1._feederWalk = true
                             e2._feederWalk = true
+                            e1._feederZones = zones
+                            e2._feederZones = zones
                             e1._fromZone = e1._fromZone or virtZone
                             e1._toZone = e1._toZone or nodeZone
                             e2._fromZone = e2._fromZone or nodeZone
@@ -3277,7 +3340,13 @@ local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, req
     if not already.feeders then
         AddTransitFeeders(graph, newVirts or virtPlaces, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
         already.feeders = true
-        tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
+        -- Phase 2 no longer early-returns. When Phase 3 still has to add
+        -- direct land, that branch will call TryTour once and would
+        -- overwrite a solve here. Only solve at the end of Phase 2 when
+        -- direct land has already been added.
+        if already.direct then
+            tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
+        end
         -- Do not return yet: a feeder-stage path may only be connected by a
         -- long official detour (boats around a locked local transit node).
         -- Phase 3 direct land between virtuals must still be able to compete.
