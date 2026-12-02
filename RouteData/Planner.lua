@@ -44,10 +44,10 @@ local TRANSIT_FEEDER_ZONES = 1
 -- "walk to a nearby flight point, then fly" remains cheaper than a direct
 -- CROSS_ZONE_WALK_ZONES ride.
 local FEEDER_EXTRA_HOP_ZONES = 2
--- Cap on the cross-map 01 residual added to same-hop land feeders, in
--- default-zone widths. Must stay below FEEDER_EXTRA_HOP_ZONES so a long
--- residual cannot invert hop-count order. Internal ranking only.
-local FEEDER_COORD_RESIDUAL_ZONES = 0.5
+-- Cross-map land ranking uses only hop-count zone widths. Do not subtract
+-- local 0..1 coordinates from two different maps (they are not a shared
+-- world space). Same-map legs still use YardDistance01. Internal ranking
+-- only; never copied to estSeconds.
 
 local mapInfoOverride = {}
 local zoneToMapId = {}
@@ -59,6 +59,7 @@ local discoveredNameOverride = nil -- set of node ids for tests
 local zoneCanonLookup = nil
 local ZoneHops
 local ZonePath
+local ZoneNameOfPlace
 local ResolveNodeMapId
 
 local function CanonZoneName(name)
@@ -799,6 +800,19 @@ local function EnsureGNode(graph, id, meta)
     if not graph.nodes[id] then
         graph.nodes[id] = meta or { id = id }
         graph.adj[id] = {}
+    elseif meta then
+        -- ConnectVirtual / AddEdge may create a node before FillStaticEdges
+        -- attaches kind and the pack node. Fill in missing metadata only.
+        local existing = graph.nodes[id]
+        if meta.kind and existing.kind == nil then
+            existing.kind = meta.kind
+        end
+        if meta.node and existing.node == nil then
+            existing.node = meta.node
+        end
+        if meta.place and existing.place == nil then
+            existing.place = meta.place
+        end
     end
     return graph.nodes[id]
 end
@@ -1118,6 +1132,9 @@ local function CopyLeg(leg, stayAboard, disembarkLabel)
         cycleId = leg.cycleId,
         stayAboardHint = leg.stayAboardHint,
         warnings = w,
+        -- Internal only; stripped after AnnotateLandViaInstructions.
+        _fromZone = leg._fromZone,
+        _toZone = leg._toZone,
     }
     if stayAboard or leg.stayAboard then
         out.stayAboard = true
@@ -1136,8 +1153,127 @@ local function CopyLeg(leg, stayAboard, disembarkLabel)
     return out
 end
 
+local function IsOfficialTransitMode(mode)
+    return mode == "flight" or mode == "boat" or mode == "zeppelin"
+        or mode == "tram" or mode == "portal"
+end
+
 local function IsGroundMode(mode)
     return mode == nil or mode == "walk" or mode == "ride"
+end
+
+-- How the path arrived at the current node. Used to forbid splicing a
+-- Phase 2 feeder walk with ordinary ground at a transit node without
+-- boarding official transit ("ride to Stormwind, then ride to Darkshire").
+local function ArrivalKind(edge)
+    if not edge then
+        return "start"
+    end
+    if IsOfficialTransitMode(edge.mode) then
+        return "transit"
+    end
+    if edge._feederWalk then
+        return "feeder"
+    end
+    if IsGroundMode(edge.mode) then
+        return "ground"
+    end
+    return "other"
+end
+
+-- A static transit node (flight/dock/portal/tram station). ConnectVirtual
+-- may create the node before FillStaticEdges attaches kind="static"; official
+-- transit edges still identify it. Virtuals are never treated as transit.
+local function IsStaticTransitGraphNode(graph, nodeId)
+    local meta = graph and graph.nodes and graph.nodes[nodeId]
+    if meta and meta.kind == "virtual" then
+        return false
+    end
+    if meta and meta.kind == "static" then
+        return true
+    end
+    local adj = graph and graph.adj and graph.adj[nodeId] or {}
+    local i
+    for i = 1, #adj do
+        if IsOfficialTransitMode(adj[i].edge and adj[i].edge.mode) then
+            return true
+        end
+    end
+    return false
+end
+
+-- Transit nodes the source can already reach by ordinary ground (same-map
+-- walk, not a Phase 2 feeder and not official transit). A later tram/boat
+-- cycle must not "launder" arrival kind to unlock a feeder from these nodes.
+local function GroundLockedTransitFrom(graph, src)
+    local locked = {}
+    if not graph or not src then
+        return locked
+    end
+    local q, head, seen = { src }, 1, { [src] = true }
+    while head <= #q do
+        local cur = q[head]
+        head = head + 1
+        if IsStaticTransitGraphNode(graph, cur) and cur ~= src then
+            locked[cur] = true
+        end
+        local adj, i = graph.adj[cur] or {}, nil
+        for i = 1, #adj do
+            local item = adj[i]
+            local edge = item.edge
+            if edge and IsGroundMode(edge.mode) and not edge._feederWalk
+                and not IsOfficialTransitMode(edge.mode) and not seen[item.to] then
+                seen[item.to] = true
+                q[#q + 1] = item.to
+            end
+        end
+    end
+    if IsStaticTransitGraphNode(graph, src) then
+        -- Origin itself is a virtual key; if it coincides with a transit
+        -- node id, lock it too. Normally src is origin/stop virtual.
+        locked[src] = true
+    end
+    return locked
+end
+
+-- arrivedKind is how we reached nodeId. locked is GroundLockedTransitFrom
+-- for this search source.
+-- 1. After a Phase 2 feeder walk, the next edge must be official transit
+--    (or this node is the destination and we stop). Ordinary walk/ride
+--    may not continue through the node.
+-- 2. After ordinary ground into a static transit node, a feeder walk may
+--    not continue through that node without boarding official transit.
+--    Virtuals may still take a feeder out to a transit node.
+-- 3. A later official-transit return (e.g. tram to Ironforge and back)
+--    must not "launder" arrival kind to unlock a feeder from a transit
+--    node the source can already walk to.
+local function FeederSplicingBlocked(graph, nodeId, arrivedKind, nextEdge, locked, nextNodeId)
+    if not nextEdge then
+        return false
+    end
+    if nextEdge._feederWalk and locked and locked[nodeId] then
+        return true
+    end
+    if arrivedKind == "feeder" then
+        if IsOfficialTransitMode(nextEdge.mode) then
+            return false
+        end
+        if IsGroundMode(nextEdge.mode) then
+            -- "或已到达目的地": a last-mile walk/ride/feeder to a virtual
+            -- stop is allowed. Continuing through to another static node
+            -- without boarding official transit is not.
+            local toMeta = graph and graph.nodes and nextNodeId and graph.nodes[nextNodeId]
+            if toMeta and toMeta.kind == "virtual" then
+                return false
+            end
+            return true
+        end
+        return false
+    end
+    if arrivedKind == "ground" and nextEdge._feederWalk then
+        return IsStaticTransitGraphNode(graph, nodeId)
+    end
+    return false
 end
 
 local function TransferExtra(prevEdge, nextEdge, transferPenalty)
@@ -1162,25 +1298,29 @@ local function TransferExtra(prevEdge, nextEdge, transferPenalty)
     return penalty
 end
 
-local function StateKey(nodeId, coordless, mode, cycleId, transferPenalty)
+local function StateKey(nodeId, coordless, mode, cycleId, transferPenalty, arrivedKind)
+    local kind = arrivedKind or "start"
     if (transferPenalty or 0) <= 0 then
         -- fastest / avoid_hostile: no transfer cost, so do not split state
-        -- by mode or cycleId.
-        return tostring(nodeId) .. "\1" .. (coordless and "1" or "0")
+        -- by mode or cycleId. Arrival kind is still split so a cheaper
+        -- ordinary-ground arrival cannot hide a legal feeder after transit.
+        return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. kind
     end
-    return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. tostring(mode or "") .. "\1" .. tostring(cycleId or "")
+    return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. tostring(mode or "") .. "\1" .. tostring(cycleId or "") .. "\1" .. kind
 end
 
 -- Unweighted reachability. Also forbids virtual -> coordless -> virtual
--- pure walk chains (see ConnectVirtual).
+-- pure walk chains (see ConnectVirtual), and Phase 2 feeder / ordinary
+-- ground splices at transit nodes (see FeederSplicingBlocked).
 local function ReachableFrom(graph, src)
     local reached = { [src] = true }
     if not graph or not src then
         return reached
     end
-    local q, head = { { id = src, coordless = false } }, 1
+    local locked = GroundLockedTransitFrom(graph, src)
+    local q, head = { { id = src, coordless = false, arrivedKind = "start" } }, 1
     local seen = {}
-    seen[src .. "\1" .. "0"] = true
+    seen[src .. "\1" .. "0" .. "\1" .. "start"] = true
     while head <= #q do
         local cur = q[head]
         head = head + 1
@@ -1190,12 +1330,14 @@ local function ReachableFrom(graph, src)
             local item = adj[i]
             local edge = item.edge
             local nextCoordless = not not (edge and edge._coordlessWalk)
-            if not (cur.coordless and nextCoordless) then
-                local sk = item.to .. "\1" .. (nextCoordless and "1" or "0")
+            if not (cur.coordless and nextCoordless)
+                and not FeederSplicingBlocked(graph, cur.id, cur.arrivedKind, edge, locked, item.to) then
+                local nextKind = ArrivalKind(edge)
+                local sk = item.to .. "\1" .. (nextCoordless and "1" or "0") .. "\1" .. nextKind
                 if not seen[sk] then
                     seen[sk] = true
                     reached[item.to] = true
-                    q[#q + 1] = { id = item.to, coordless = nextCoordless }
+                    q[#q + 1] = { id = item.to, coordless = nextCoordless, arrivedKind = nextKind }
                 end
             end
         end
@@ -1218,12 +1360,14 @@ end
 -- Returns dist[node] (best cost) and a reconstruct(dest) closure.
 local function Dijkstra(graph, src, transferPenalty)
     transferPenalty = transferPenalty or 0
-    local distS, prevS, prevEdgeS, nodeOf, coordlessOf = {}, {}, {}, {}, {}
+    local distS, prevS, prevEdgeS, nodeOf, coordlessOf, arrivedOf = {}, {}, {}, {}, {}, {}
     local seen = {}
-    local startKey = StateKey(src, false, nil, nil, transferPenalty)
+    local locked = GroundLockedTransitFrom(graph, src)
+    local startKey = StateKey(src, false, nil, nil, transferPenalty, "start")
     distS[startKey] = 0
     nodeOf[startKey] = src
     coordlessOf[startKey] = false
+    arrivedOf[startKey] = "start"
     local dist, bestState = { [src] = 0 }, { [src] = startKey }
     while true do
         local best, bestD = nil, nil
@@ -1246,6 +1390,7 @@ local function Dijkstra(graph, src, transferPenalty)
             bestState[bestNode] = best
         end
         local arrivedCoordless = not not coordlessOf[best]
+        local arrivedKind = arrivedOf[best] or "start"
         local prevEdge = prevEdgeS[best]
         local adj = graph.adj[bestNode] or {}
         local i
@@ -1253,15 +1398,18 @@ local function Dijkstra(graph, src, transferPenalty)
             local item = adj[i]
             local edge = item.edge or {}
             local nextCoordless = not not edge._coordlessWalk
-            if not (arrivedCoordless and nextCoordless) then
+            if not (arrivedCoordless and nextCoordless)
+                and not FeederSplicingBlocked(graph, bestNode, arrivedKind, edge, locked, item.to) then
                 local nd = bestD + (edge._weight or 0) + TransferExtra(prevEdge, edge, transferPenalty)
-                local sk = StateKey(item.to, nextCoordless, edge.mode, edge.cycleId, transferPenalty)
+                local nextKind = ArrivalKind(edge)
+                local sk = StateKey(item.to, nextCoordless, edge.mode, edge.cycleId, transferPenalty, nextKind)
                 if distS[sk] == nil or nd < distS[sk] then
                     distS[sk] = nd
                     prevS[sk] = best
                     prevEdgeS[sk] = edge
                     nodeOf[sk] = item.to
                     coordlessOf[sk] = nextCoordless
+                    arrivedOf[sk] = nextKind
                 end
             end
         end
@@ -1404,6 +1552,66 @@ local function StayAboardDisembarkLabel(path, startIndex)
     return nil
 end
 
+-- If a path between two virtuals is entirely walk/ride (no official
+-- transit), show a single origin-to-destination land leg. Intermediate
+-- transit nodes used only as land waypoints are not helpful to display
+-- (e.g. "ride to Southshore Dock, then ride to Pamela") and are not a
+-- 0.1 mid-point contract; via zones are then annotated as usual.
+local function MergePureLandLegs(legs)
+    if not legs or #legs < 2 then
+        return legs
+    end
+    local i
+    for i = 1, #legs do
+        if not IsGroundMode(legs[i].mode) then
+            return legs
+        end
+    end
+    local first, last = legs[1], legs[#legs]
+    -- Keep ordinary city approaches (Dun Morogh → Ironforge → 大锻炉).
+    -- Only collapse land waypoints when the destination is on a
+    -- different map from every intermediate landing.
+    local destMap = last.to and last.to.mapId
+    if destMap ~= nil then
+        for i = 1, #legs - 1 do
+            local midMap = legs[i].to and legs[i].to.mapId
+            if midMap ~= nil and midMap == destMap then
+                return legs
+            end
+        end
+    end
+    local warnings, conf, timed, total = {}, first.confidence, true, 0
+    for i = 1, #legs do
+        conf = worstConf(conf, legs[i].confidence)
+        if legs[i].estSeconds == nil then
+            timed = false
+        else
+            total = total + legs[i].estSeconds
+        end
+        local j
+        for j = 1, #(legs[i].warnings or {}) do
+            AppendWarn(warnings, legs[i].warnings[j].kind, legs[i].warnings[j].text)
+        end
+    end
+    local labelTo = (last.to and last.to.label) or "目的地"
+    local instruction
+    if first.mode == "ride" or last.mode == "ride" then
+        instruction = "骑乘前往" .. labelTo
+        first.mode = "ride"
+    else
+        instruction = "步行前往" .. labelTo
+    end
+    first.to = CopyPlace(last.to)
+    first.instruction = instruction
+    first.estSeconds = timed and total or nil
+    first.confidence = conf
+    first.warnings = warnings
+    first.oneWay = not not first.oneWay
+    first._fromZone = first._fromZone or ZoneNameOfPlace(first.from)
+    first._toZone = last._toZone or ZoneNameOfPlace(last.to)
+    return { first }
+end
+
 local function FinalizeLegChain(path)
     -- Consecutive same-cycle boats: the first leg keeps its boarding
     -- instruction; stayAboard and "remain on board, get off at X" go on
@@ -1426,6 +1634,7 @@ local function FinalizeLegChain(path)
         legs[i] = CopyLeg(path[i], stay, disembarkLabel)
     end
     Planner.ClarifyLocalTransitInstructions(legs)
+    legs = MergePureLandLegs(legs)
     Planner.AnnotateLandViaInstructions(legs)
     return legs
 end
@@ -1982,29 +2191,20 @@ local function LandReach(contA, mapA, contB, mapB)
     return "unknown_continent"
 end
 
--- Internal ranking yards for a cross-zone land fallback / feeder.
+-- Internal ranking yards for a land fallback / feeder.
+-- Same map: real YardDistance01 on that map's yards.
+-- Cross-map: hop-count zone widths only. Never subtract local 0..1
+-- coordinates from two different maps (they are not a shared world space,
+-- and ResolveMap(from) or ResolveMap(to) made the same edge asymmetric).
 -- Hop-based floor is unchanged so official transit stays preferred.
--- When both ends have 01 coordinates on different maps, also add a
--- capped residual so two 1-hop landings (Aerie Peak vs Chillwind Camp
--- into Eastern Plaguelands) are not charged identically. The 01 values
--- are not a shared world space and are never copied to estSeconds.
+-- Never copied to estSeconds.
 local function LandFallbackRankYards(fromPlace, toPlace, zones)
-    local hopYards = DEFAULT_ZONE_YARDS * (zones or CROSS_ZONE_WALK_ZONES)
-    if not HasCoords(fromPlace) or not HasCoords(toPlace) then
-        return hopYards
-    end
-    if fromPlace.mapId ~= nil and fromPlace.mapId == toPlace.mapId then
+    if fromPlace and toPlace and fromPlace.mapId ~= nil and fromPlace.mapId == toPlace.mapId
+        and HasCoords(fromPlace) and HasCoords(toPlace) then
         local w, h = ZoneYards(Planner.ResolveMap(fromPlace.mapId) or {})
         return YardDistance01(fromPlace.x, fromPlace.y, toPlace.x, toPlace.y, w, h)
     end
-    local resolved = Planner.ResolveMap(fromPlace.mapId) or Planner.ResolveMap(toPlace.mapId) or {}
-    local w, h = ZoneYards(resolved)
-    local residual = YardDistance01(fromPlace.x, fromPlace.y, toPlace.x, toPlace.y, w, h)
-    local cap = DEFAULT_ZONE_YARDS * FEEDER_COORD_RESIDUAL_ZONES
-    if residual > cap then
-        residual = cap
-    end
-    return hopYards + residual
+    return DEFAULT_ZONE_YARDS * (zones or CROSS_ZONE_WALK_ZONES)
 end
 
 local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBlocked, zones)
@@ -2036,6 +2236,10 @@ local function MakeLandFallbackEdge(fromPlace, toPlace, kind, level, hostileBloc
         _weight = LandFallbackRankYards(fromPlace, toPlace, zones) / speed,
         _walkFallback = true,
         _fallbackKind = kind,
+        -- Internal zone names for via-annotation when a place has no mapId.
+        -- Not 0.1 contract fields; stripped after instruction rewrite.
+        _fromZone = ZoneNameOfPlace(fromPlace),
+        _toZone = ZoneNameOfPlace(toPlace),
     }
 end
 
@@ -2126,9 +2330,10 @@ local ZONE_ADJACENCY = {
     { "hillsbrad foothills", "western plaguelands" },
     { "alterac mountains", "western plaguelands" },
     { "western plaguelands", "eastern plaguelands" },
-    { "western plaguelands", "the hinterlands" },
-    { "eastern plaguelands", "the hinterlands" },
-    { "arathi highlands", "the hinterlands" },
+    -- The Hinterlands has a single Classic land entrance from Hillsbrad
+    -- Foothills (the hinterlands pass). It is not land-adjacent to the
+    -- Western or Eastern Plaguelands, or to the Arathi Highlands.
+    { "hillsbrad foothills", "the hinterlands" },
     { "arathi highlands", "wetlands" },
     { "wetlands", "loch modan" },
     { "loch modan", "dun morogh" },
@@ -2139,7 +2344,8 @@ local ZONE_ADJACENCY = {
     { "burning steppes", "redridge mountains" },
     { "redridge mountains", "elwynn forest" },
     { "redridge mountains", "duskwood" },
-    { "redridge mountains", "swamp of sorrows" },
+    -- Classic Redridge is not land-adjacent to the Swamp of Sorrows
+    -- (go via Duskwood and Deadwind Pass, or via Riverglades on Forever).
     { "elwynn forest", "stormwind city" },
     { "elwynn forest", "westfall" },
     { "elwynn forest", "duskwood" },
@@ -2149,7 +2355,7 @@ local ZONE_ADJACENCY = {
     { "deadwind pass", "swamp of sorrows" },
     { "swamp of sorrows", "blasted lands" },
     { "darkshore", "ashenvale" },
-    { "darkshore", "felwood" },
+    -- Darkshore is not land-adjacent to Felwood (the road goes through Ashenvale).
     { "ashenvale", "felwood" },
     { "ashenvale", "stonetalon mountains" },
     { "ashenvale", "the barrens" },
@@ -2167,12 +2373,13 @@ local ZONE_ADJACENCY = {
     { "mulgore", "thunder bluff" },
     { "the barrens", "dustwallow marsh" },
     { "the barrens", "thousand needles" },
-    { "dustwallow marsh", "thousand needles" },
+    -- Dustwallow Marsh is not land-adjacent to Thousand Needles (go via the Barrens).
     { "thousand needles", "tanaris" },
     { "thousand needles", "feralas" },
     { "tanaris", "un'goro crater" },
     { "un'goro crater", "silithus" },
-    { "feralas", "silithus" },
+    -- Feralas is not land-adjacent to Silithus (go via Thousand Needles,
+    -- Tanaris, and Un'Goro Crater).
     -- Shen'dralas (辛德拉) land entry: transport pack land:desolace__shendralas
     -- notes a Blizzard path through the Valley of Bones south of Desolace,
     -- between Mulgore and Desolace. No flight point; no unconfirmed neighbors
@@ -2349,7 +2556,7 @@ local function DisplayZoneName(canon)
     return EnsureZoneDisplayCN()[canon] or canon
 end
 
-local function ZoneNameOfPlace(place)
+ZoneNameOfPlace = function(place)
     if not place or place.mapId == nil then
         return nil
     end
@@ -2370,7 +2577,9 @@ function Planner.AnnotateLandViaInstructions(legs)
     for i = 1, #(legs or {}) do
         local leg = legs[i]
         if leg and (leg.mode == "walk" or leg.mode == "ride") then
-            local path = ZonePath(ZoneNameOfPlace(leg.from), ZoneNameOfPlace(leg.to))
+            local fromName = ZoneNameOfPlace(leg.from) or leg._fromZone
+            local toName = ZoneNameOfPlace(leg.to) or leg._toZone
+            local path = ZonePath(fromName, toName)
             if path and #path >= 3 then
                 local names, j = {}, nil
                 for j = 2, #path - 1 do
@@ -2387,6 +2596,11 @@ function Planner.AnnotateLandViaInstructions(legs)
                     leg.instruction = verb .. "途经" .. table.concat(names, "、") .. "前往" .. labelTo
                 end
             end
+        end
+        -- Internal fields are not part of the 0.1 contract.
+        if leg then
+            leg._fromZone = nil
+            leg._toZone = nil
         end
     end
     return legs
@@ -2453,11 +2667,6 @@ end
 -- transit edge (flight / boat / zeppelin / tram / portal). Same-map
 -- walk/ride and land feeders do not count: standing next to an
 -- undiscovered flight master is not yet "on" the official network.
-local function IsOfficialTransitMode(mode)
-    return mode == "flight" or mode == "boat" or mode == "zeppelin"
-        or mode == "tram" or mode == "portal"
-end
-
 local function DistReachesOfficialTransit(graph, dist)
     if not graph or not dist then
         return false
@@ -2552,8 +2761,19 @@ local function AddTransitFeeders(graph, newVirts, allVirts, pack, request, profi
                             if zones == nil then
                                 -- Island pair: no land feeder.
                             else
+                            local virtZone = ZoneNameOfPlace(virt.place)
+                            local nodeZone = n.zone or n.zoneCN
                             local e1 = MakeLandFallbackEdge(virt.place, nPlace, "same_continent", level, hostile, zones)
                             local e2 = MakeLandFallbackEdge(nPlace, virt.place, "same_continent", level, hostile, zones)
+                            -- Phase 2 feeders: not ordinary Phase 3 land. Marked
+                            -- so Dijkstra cannot splice them with ground through
+                            -- a transit node without boarding official transit.
+                            e1._feederWalk = true
+                            e2._feederWalk = true
+                            e1._fromZone = e1._fromZone or virtZone
+                            e1._toZone = e1._toZone or nodeZone
+                            e2._fromZone = e2._fromZone or nodeZone
+                            e2._toZone = e2._toZone or virtZone
                             ApplyHostileWeight(e1, n, playerFaction, profile, request)
                             AddEdge(graph, virt.id, n.id, e1)
                             AddEdge(graph, n.id, virt.id, e2)
@@ -3058,23 +3278,27 @@ local function AugmentUntilRoutable(graph, virtPlaces, newVirts, pack, byId, req
         AddTransitFeeders(graph, newVirts or virtPlaces, virtPlaces, pack, request, profile, exceptionIds, playerFaction, level, hostilePair)
         already.feeders = true
         tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
-        if tour then
-            return tour, already
-        end
+        -- Do not return yet: a feeder-stage path may only be connected by a
+        -- long official detour (boats around a locked local transit node).
+        -- Phase 3 direct land between virtuals must still be able to compete.
+        -- Weights keep official flight/tram/boat preferred when they are
+        -- actually useful.
     end
     if not already.direct then
         AddDirectLandFallbacks(graph, newVirts or virtPlaces, virtPlaces, level, hostilePair)
         already.direct = true
-        tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
+        tour = TryTour(graph, originKey, stopIds, n, transferPenalty) or tour
         if tour then
             return tour, already
         end
     elseif newVirts then
         AddDirectLandFallbacks(graph, newVirts, virtPlaces, level, hostilePair)
-        tour = TryTour(graph, originKey, stopIds, n, transferPenalty)
+        tour = TryTour(graph, originKey, stopIds, n, transferPenalty) or tour
         if tour then
             return tour, already
         end
+    elseif tour then
+        return tour, already
     end
     if not already.sea then
         AddProvisionalSeaLinks(graph, virtPlaces, pack, byId, request, profile, exceptionIds, playerFaction)
