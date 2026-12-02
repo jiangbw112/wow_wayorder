@@ -4,7 +4,7 @@
 ## Notes: Display-only route suggestions for WoW Forever. Players walk, fly, and take boats themselves.
 ## Notes-zhCN: 只显示建议路线与访问顺序，玩家自己走路、点飞点和坐船。
 ## Author: Bowen J
-## Version: 0.1.10
+## Version: 0.1.11
 ## SavedVariables: WayorderDB
 ## OptionalDeps: Questie, QuestieDB
 ## AllowLoadGameType: forever
