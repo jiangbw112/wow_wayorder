@@ -2383,7 +2383,11 @@ check("avoid_hostile still does not use Horde flight points", not textAvoid:find
 -- fastest from Searing Gorge also takes Ironforge tram + Stormwind boat,
 -- so that pair no longer differs in modes. Differentiation is retargeted
 -- to Menethil → Astranaar, where the contested cycle boat via Southshore
--- is genuinely faster, and avoid_hostile goes via the tram instead.
+-- is genuinely faster. avoid_hostile still skips that cycle. After
+-- same-continent connecting flights are one boarding, Menethil → Ironforge
+-- → Stormwind (existing pack hops, no invented direct edge) outranks
+-- getting off at Ironforge for the tram, so avoid_hostile flies through
+-- to Stormwind and takes the Stormwind boat instead.
 local menAst = {
     origin = { mapId = 1437, x = 0.094, y = 0.596 },
     player = { faction = "alliance", level = 40 },
@@ -2405,7 +2409,7 @@ modesAvoid, textAvoid = collectModes(rAvoid)
 check("fastest Menethil-Astranaar is ok", rFast.ok == true)
 check("avoid_hostile Menethil-Astranaar is ok", rAvoid.ok == true)
 check("fastest Menethil-Astranaar uses the Hillsbrad cycle boat", hasMode(modesFast, "boat") and (textFast:find("南海镇", 1, true) or textFast:find("留在船上", 1, true)), textFast)
-check("avoid_hostile Menethil-Astranaar uses the Deeprun Tram instead of the Hillsbrad cycle", hasMode(modesAvoid, "tram") and not textAvoid:find("南海镇", 1, true), "fast=" .. table.concat(modesFast, ",") .. " avoid=" .. table.concat(modesAvoid, ",") .. " " .. textAvoid)
+check("avoid_hostile Menethil-Astranaar flies Menethil to Stormwind instead of the Hillsbrad cycle or the tram", hasMode(modesAvoid, "flight") and hasMode(modesAvoid, "boat") and textAvoid:find("在米奈希尔港乘飞往暴风城", 1, true) and not hasMode(modesAvoid, "tram") and not textAvoid:find("南海镇", 1, true), "fast=" .. table.concat(modesFast, ",") .. " avoid=" .. table.concat(modesAvoid, ",") .. " " .. textAvoid)
 check("avoid_hostile differs from fastest when a contested-hub alternative exists", table.concat(modesFast, ",") ~= table.concat(modesAvoid, ",") or textFast ~= textAvoid, "fast=" .. table.concat(modesFast, ",") .. " avoid=" .. table.concat(modesAvoid, ","))
 check("avoid_hostile Menethil-Astranaar still does not use Horde flight points", not textAvoid:find("在塔伦米尔乘飞", 1, true) and not textAvoid:find("在奥格瑞玛乘飞", 1, true), textAvoid)
 
@@ -3456,6 +3460,142 @@ r = addon.Planner.Plan({
 modes, allText = collectModes(r)
 print("  via dun-morogh to stormwind no FP: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " " .. allText)
 check("via dun-morogh to stormwind still uses the Deeprun Tram", r.ok == true and hasMode(modes, "tram") and mentions(allText, "地铁"), table.concat(modes, ",") .. " " .. allText)
+end)()
+
+
+
+;(function()
+-- Issue #42: Alliance 54 in Tanaris, hearth bound to Ironforge but on
+-- cooldown, opened flights include Gadgetzan, Theramore, Menethil Harbor,
+-- Ironforge, Southshore and Chillwind Camp. The pack has no direct
+-- Menethil↔Chillwind edge; the Eastern Kingdoms flights must still display
+-- as one boarding (米奈希尔港→冰风岗), not two hops via Ironforge or
+-- Southshore. Kalimdor flight, the Theramore boat, and the last-mile ride
+-- stay separate. 法霍德 is not added to the transport pack.
+addon.Planner.SetTestZoneMaps({
+    ["Tanaris"] = 1446,
+    ["塔纳利斯"] = 1446,
+    ["Dustwallow Marsh"] = 1445,
+    ["尘泥沼泽"] = 1445,
+    ["Theramore Isle"] = 1445,
+    ["塞拉摩"] = 1445,
+    ["Wetlands"] = 1437,
+    ["湿地"] = 1437,
+    ["Ironforge"] = 1455,
+    ["铁炉堡"] = 1455,
+    ["Western Plaguelands"] = 1422,
+    ["西瘟疫之地"] = 1422,
+    ["Hillsbrad Foothills"] = 1424,
+    ["希尔斯布莱德丘陵"] = 1424,
+    ["The Hinterlands"] = 1425,
+    ["辛特兰"] = 1425,
+    ["Eastern Plaguelands"] = 1423,
+    ["东瘟疫之地"] = 1423,
+})
+
+local issue42Taxi = {
+    nodes = {
+        { name = "Stormwind", nameCN = "暴风城", isUndiscovered = false },
+        { name = "Sentinel Hill", nameCN = "哨兵岭", isUndiscovered = false },
+        { name = "Lakeshire", nameCN = "湖畔镇", isUndiscovered = false },
+        { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+        { name = "Menethil Harbor", nameCN = "米奈希尔港", isUndiscovered = false },
+        { name = "Feathermoon", nameCN = "羽月要塞", isUndiscovered = false },
+        { name = "Thorium Point", nameCN = "瑟银哨塔", isUndiscovered = false },
+        { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+        { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+        { name = "Darkshire", nameCN = "夜色镇", isUndiscovered = false },
+        { name = "Gadgetzan", nameCN = "加基森", isUndiscovered = false },
+        { name = "Southshore", nameCN = "南海镇", isUndiscovered = false },
+        { name = "Talonbranch Glade", nameCN = "刺枝林地", isUndiscovered = false },
+        { name = "Booty Bay", nameCN = "藏宝海湾", isUndiscovered = false },
+        { name = "Astranaar", nameCN = "阿斯特兰纳", isUndiscovered = false },
+        { name = "Theramore", nameCN = "塞拉摩", isUndiscovered = false },
+        { name = "Marshal's Refuge", nameCN = "马绍尔营地", isUndiscovered = false },
+        { name = "Rut'theran Village", nameCN = "鲁瑟兰村", isUndiscovered = false },
+        { name = "Ratchet", nameCN = "棘齿城", isUndiscovered = false },
+        { name = "Nijel's Point", nameCN = "尼耶尔前哨站", isUndiscovered = false },
+        { name = "Auberdine", nameCN = "奥伯丁", isUndiscovered = false },
+    },
+}
+
+local issue42Req = {
+    origin = { mapId = 1446, x = 0.5269, y = 0.2789 },
+    player = {
+        faction = "alliance",
+        level = 54,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = false,
+    },
+    stops = {
+        {
+            id = "quest:5216",
+            source = "quest_objective",
+            label = "目标：费尔斯通农场",
+            questId = 5216,
+            mapId = 1422,
+            x = 0.3693,
+            y = 0.5741,
+        },
+    },
+    taxi = issue42Taxi,
+}
+
+r = addon.Planner.Plan(issue42Req, "fastest")
+modes, allText = collectModes(r)
+print("  issue42 tanaris-felstone: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " cost=" .. tostring(r.internalTourCost) .. " " .. allText)
+
+local function issue42FlightLegs(result)
+    local list, i = {}, nil
+    for i = 1, #(result.legs or {}) do
+        if result.legs[i].mode == "flight" then
+            list[#list + 1] = result.legs[i]
+        end
+    end
+    return list
+end
+
+local function issue42HasModeSequence(result, expected)
+    local got, i = {}, nil
+    for i = 1, #(result.legs or {}) do
+        got[#got + 1] = result.legs[i].mode
+    end
+    if #got ~= #expected then
+        return false, table.concat(got, ",")
+    end
+    for i = 1, #expected do
+        if got[i] ~= expected[i] then
+            return false, table.concat(got, ",")
+        end
+    end
+    return true, table.concat(got, ",")
+end
+
+local okSeq, seqText = issue42HasModeSequence(r, { "ride", "flight", "boat", "flight", "ride" })
+check("issue42 tanaris-felstone is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+check("issue42 mode sequence is ride, Kalimdor flight, boat, EK flight, ride", okSeq, seqText)
+local flights = issue42FlightLegs(r)
+check("issue42 has exactly two flight legs (one per continent)", #flights == 2, tostring(#flights) .. " " .. allText)
+check("issue42 first flight is 加基森 to 塞拉摩", flights[1] and flights[1].instruction == "在加基森乘飞往塞拉摩", flights[1] and flights[1].instruction)
+check("issue42 EK flight is a single 米奈希尔港 to 冰风岗 boarding", flights[2] and flights[2].instruction == "在米奈希尔港乘飞往冰风岗", flights[2] and flights[2].instruction)
+check("issue42 EK flight does not list Ironforge or Southshore hops", flights[2] and not mentions(flights[2].instruction, "铁炉堡") and not mentions(flights[2].instruction, "南海镇") and not mentions(flights[2].instruction, "Ironforge") and not mentions(flights[2].instruction, "Southshore"), flights[2] and flights[2].instruction)
+check("issue42 flights do not write 途经 maps", not mentions(flights[1] and flights[1].instruction, "途经") and not mentions(flights[2] and flights[2].instruction, "途经"), allText)
+check("issue42 does not invent a pack-direct Menethil-Chillwind mention beyond the merged boarding", flights[2] and flights[2].from and flights[2].from.label == "米奈希尔港" and flights[2].to and flights[2].to.label == "冰风岗", flights[2] and tostring(flights[2].from and flights[2].from.label) .. "->" .. tostring(flights[2].to and flights[2].to.label))
+local last = r.legs and r.legs[#r.legs]
+check("issue42 last mile is a separate ride from 冰风岗 to 费尔斯通农场", last and last.mode == "ride" and mentions(last.instruction, "费尔斯通农场") and last.from and last.from.label == "冰风岗", last and last.instruction)
+check("issue42 does not suggest a hearth on cooldown", not hasMode(modes, "hearth") and r.hearth and r.hearth.used == false and (r.hearth.reason == "cooldown" or r.hearth.cooldown == "not_ready"), r.hearth and tostring(r.hearth.reason) .. " used=" .. tostring(r.hearth.used))
+check("issue42 transfer count is 3 (Kalimdor flight, boat, one EK boarding)", traitTransferCount(addon.Planner.TraitsForTest(r)) == 3, tostring(traitTransferCount(addon.Planner.TraitsForTest(r))))
+-- On origin/main the same tour cost was 613.377... because the second EK
+-- untimed flight hop was charged a second UNTIMED_BOARD (45). After the
+-- boarding waiver the path is unchanged and the cost drops by exactly 45.
+check("issue42 internal cost waives the second EK untimed boarding", type(r.internalTourCost) == "number" and math.abs(r.internalTourCost - 568.37787422677) < 1e-6, tostring(r.internalTourCost))
+
+local r42few = addon.Planner.Plan(issue42Req, "fewer_transfers")
+local modes42few, text42few = collectModes(r42few)
+local flights42few = issue42FlightLegs(r42few)
+check("issue42 fewer_transfers also merges the EK boarding", r42few.ok == true and #flights42few == 2 and flights42few[2] and flights42few[2].instruction == "在米奈希尔港乘飞往冰风岗", text42few)
+check("issue42 fewer_transfers still does not suggest hearth", not hasMode(modes42few, "hearth"))
 end)()
 
 
