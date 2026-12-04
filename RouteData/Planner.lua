@@ -998,6 +998,10 @@ local function MakeTransportEdge(fromNode, toNode, spec, mapFrom, mapTo, discove
         _weight = weight,
         _fromNodeId = fromNode.id,
         _toNodeId = toNode.id,
+        -- Internal only; used to keep same-continent connecting flights
+        -- as one boarding. Not a 0.1 public field.
+        _fromContinent = fromNode.continent,
+        _toContinent = toNode.continent,
     }
 end
 
@@ -1347,6 +1351,58 @@ local function TransferExtra(prevEdge, nextEdge, transferPenalty)
     return penalty
 end
 
+-- Consecutive same-continent flights are one boarding: the player clicks
+-- the destination once at the flight master. Do not invent a direct pack
+-- edge. Continent comes from the pack node, with a mapId fallback.
+local function FlightContinent(edge, which)
+    if not edge then
+        return nil
+    end
+    if which == "from" then
+        if edge._fromContinent then
+            return edge._fromContinent
+        end
+        if edge.from and edge.from.mapId then
+            return Planner.ContinentOfMap(edge.from.mapId)
+        end
+        return edge._toContinent
+    end
+    if edge._toContinent then
+        return edge._toContinent
+    end
+    if edge.to and edge.to.mapId then
+        return Planner.ContinentOfMap(edge.to.mapId)
+    end
+    return edge._fromContinent
+end
+
+local function SameContinentConnectingFlights(prevEdge, nextEdge)
+    if not prevEdge or not nextEdge then
+        return false
+    end
+    if prevEdge.mode ~= "flight" or nextEdge.mode ~= "flight" then
+        return false
+    end
+    local a = FlightContinent(prevEdge, "to") or FlightContinent(prevEdge, "from")
+    local b = FlightContinent(nextEdge, "from") or FlightContinent(nextEdge, "to")
+    if a and b and a ~= b then
+        return false
+    end
+    return true
+end
+
+-- Waive the baked-in UNTIMED_BOARD on a continuing untimed flight hop of
+-- the same boarding. Timed hops use estSeconds and have no board fee.
+local function ConnectingFlightBoardWaiver(prevEdge, nextEdge)
+    if not SameContinentConnectingFlights(prevEdge, nextEdge) then
+        return 0
+    end
+    if nextEdge.estSeconds ~= nil then
+        return 0
+    end
+    return UNTIMED_BOARD
+end
+
 local function StateKey(nodeId, coordless, mode, cycleId, transferPenalty, arrivedKind)
     local kind = arrivedKind or "start"
     if (transferPenalty or 0) <= 0 then
@@ -1456,7 +1512,12 @@ local function Dijkstra(graph, src, transferPenalty)
             if not (arrivedCoordless and nextCoordless)
                 and not FeederSplicingBlocked(graph, bestNode, arrivedKind, edge, locked, item.to, prevEdge)
                 and not TransitLaunderGroundBlocked(arrivedKind, edge, bestNode, bestNonTransitCost, bestD) then
-                local nd = bestD + (edge._weight or 0) + TransferExtra(prevEdge, edge, transferPenalty)
+                local boardWaiver = ConnectingFlightBoardWaiver(prevEdge, edge)
+                local add = (edge._weight or 0) - boardWaiver
+                if add < 0 then
+                    add = 0
+                end
+                local nd = bestD + add + TransferExtra(prevEdge, edge, transferPenalty)
                 local nextKind = ArrivalKind(edge)
                 if nextKind == "feeder" or nextKind == "ground" then
                     if bestNonTransitCost[item.to] == nil or nd < bestNonTransitCost[item.to] then
@@ -1673,7 +1734,86 @@ local function MergePureLandLegs(legs)
     return { first }
 end
 
+-- Merge consecutive same-continent flights into one displayed boarding.
+-- Keep only the first origin and last destination; do not list intermediate
+-- flight points or write "via" maps. Do not invent a direct pack edge,
+-- estSeconds, or a through-ticket gold fare.
+local function MergeConnectingFlightPath(path)
+    if not path or #path < 2 then
+        return path
+    end
+    local out = {}
+    local i = 1
+    while i <= #path do
+        local first = path[i]
+        if not first or first.mode ~= "flight" then
+            out[#out + 1] = first
+            i = i + 1
+        else
+            local lastIdx = i
+            local j
+            for j = i + 1, #path do
+                if SameContinentConnectingFlights(path[j - 1], path[j]) then
+                    lastIdx = j
+                else
+                    break
+                end
+            end
+            if lastIdx == i then
+                out[#out + 1] = first
+            else
+                local last = path[lastIdx]
+                local warnings = CopyWarnings(first.warnings)
+                local conf = first.confidence
+                local timed, total = true, 0
+                local requiresDiscovered = not not first.requiresDiscovered
+                local oneWay = not not first.oneWay
+                local k
+                for k = i, lastIdx do
+                    conf = worstConf(conf, path[k].confidence)
+                    if path[k].estSeconds == nil then
+                        timed = false
+                    else
+                        total = total + path[k].estSeconds
+                    end
+                    if path[k].requiresDiscovered then
+                        requiresDiscovered = true
+                    end
+                    if path[k].oneWay then
+                        oneWay = true
+                    end
+                    local w
+                    for w = 1, #(path[k].warnings or {}) do
+                        AppendWarn(warnings, path[k].warnings[w].kind, path[k].warnings[w].text)
+                    end
+                end
+                local fromLabel = (first.from and first.from.label) or "飞点"
+                local toLabel = (last.to and last.to.label) or "目的地"
+                out[#out + 1] = {
+                    mode = "flight",
+                    from = first.from,
+                    to = last.to,
+                    instruction = "在" .. fromLabel .. "乘飞往" .. toLabel,
+                    estSeconds = timed and total or nil,
+                    goldCost = "unknown",
+                    confidence = conf,
+                    requiresDiscovered = requiresDiscovered,
+                    oneWay = oneWay,
+                    warnings = warnings,
+                    _fromZone = first._fromZone,
+                    _toZone = last._toZone,
+                    _fromContinent = first._fromContinent,
+                    _toContinent = last._toContinent,
+                }
+            end
+            i = lastIdx + 1
+        end
+    end
+    return out
+end
+
 local function FinalizeLegChain(path)
+    path = MergeConnectingFlightPath(path)
     -- Consecutive same-cycle boats: the first leg keeps its boarding
     -- instruction; stayAboard and "remain on board, get off at X" go on
     -- the continuation legs. The path still visits every dock; no direct
