@@ -3599,6 +3599,53 @@ check("issue42 fewer_transfers still does not suggest hearth", not hasMode(modes
 end)()
 
 
+
+;(function()
+-- PR #43 follow-up: Stormwind flight point (1453, 0.716, 0.722) to
+-- Chillwind Camp (1422, 0.428, 0.85), opened flights Stormwind, Ironforge,
+-- Chillwind Camp. On the 1.0.0 main (after PR #43), fastest / avoid_hostile
+-- (transferPenalty 0) keyed states by (node, coordless, arrivedKind) only,
+-- so the tram arrival at Ironforge (85) and the flight arrival there (105)
+-- shared one state and the flight arrival was dropped. The planner then
+-- chose 地铁 85 + 飞 105 = 190 instead of the same-boarding connecting
+-- flight 暴风城 → 铁炉堡 → 冰风岗 at 105 + (105 - 45) = 165. The state key
+-- now keeps a flight-arrival bit when transferPenalty <= 0. Coordinates
+-- come from the regression request; nothing new is written to the pack.
+addon.Planner.SetTestZoneMaps(TEST_ZONE_MAPS)
+local swChillReq = {
+    origin = { mapId = 1453, x = 0.716, y = 0.722, label = "暴风城" },
+    player = { faction = "alliance", level = 60 },
+    stops = { { id = "user:chillwind", source = "user", label = "冰风岗", mapId = 1422, x = 0.428, y = 0.85 } },
+    taxi = {
+        nodes = {
+            { name = "Stormwind", nameCN = "暴风城", isUndiscovered = false },
+            { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+            { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+        },
+    },
+}
+local profiles = { "fastest", "avoid_hostile" }
+local pi
+for pi = 1, #profiles do
+    local profile = profiles[pi]
+    local r = addon.Planner.Plan(swChillReq, profile)
+    local m, t = collectModes(r)
+    local tag = "sw-chillwind " .. profile
+    print("  " .. tag .. ": status=" .. tostring(r.status) .. " modes=" .. table.concat(m, ",") .. " cost=" .. tostring(r.internalTourCost) .. t)
+    local flightLegs, i = {}, nil
+    for i = 1, #(r.legs or {}) do
+        if r.legs[i].mode == "flight" then
+            flightLegs[#flightLegs + 1] = r.legs[i]
+        end
+    end
+    check(tag .. " is ok", r.ok == true and r.status == "ok", tostring(r.status) .. " " .. tostring(r.message))
+    check(tag .. " uses a single connecting flight 暴风城 to 冰风岗", #flightLegs == 1 and flightLegs[1].instruction == "在暴风城乘飞往冰风岗", tostring(#flightLegs) .. " " .. t)
+    check(tag .. " does not ride the Deeprun Tram", not hasMode(m, "tram") and not mentions(t, "地铁"), table.concat(m, ",") .. t)
+    check(tag .. " internal cost reflects one boarding (165, below tram 85 + flight 105 = 190)", type(r.internalTourCost) == "number" and math.abs(r.internalTourCost - 165) < 1e-6 and r.internalTourCost < 190, tostring(r.internalTourCost))
+end
+end)()
+
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)

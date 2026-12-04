@@ -1329,6 +1329,10 @@ local function TransitLaunderGroundBlocked(arrivedKind, nextEdge, nodeId, bestNo
     return prior <= currentCost
 end
 
+-- Defined below (after FlightContinent); forward-declared so TransferExtra
+-- uses the same same-continent connecting-flight rule as the board waiver.
+local SameContinentConnectingFlights
+
 local function TransferExtra(prevEdge, nextEdge, transferPenalty)
     local penalty = transferPenalty or 0
     if penalty <= 0 or not nextEdge then
@@ -1340,7 +1344,7 @@ local function TransferExtra(prevEdge, nextEdge, transferPenalty)
     if not prevEdge or IsGroundMode(prevEdge.mode) then
         return penalty
     end
-    if prevEdge.mode == "flight" and nextEdge.mode == "flight" then
+    if SameContinentConnectingFlights(prevEdge, nextEdge) then
         return 0
     end
     if prevEdge.mode == "boat" and nextEdge.mode == "boat"
@@ -1376,7 +1380,7 @@ local function FlightContinent(edge, which)
     return edge._fromContinent
 end
 
-local function SameContinentConnectingFlights(prevEdge, nextEdge)
+function SameContinentConnectingFlights(prevEdge, nextEdge)
     if not prevEdge or not nextEdge then
         return false
     end
@@ -1409,7 +1413,12 @@ local function StateKey(nodeId, coordless, mode, cycleId, transferPenalty, arriv
         -- fastest / avoid_hostile: no transfer cost, so do not split state
         -- by mode or cycleId. Arrival kind is still split so a cheaper
         -- ordinary-ground arrival cannot hide a legal feeder after transit.
-        return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. kind
+        -- A flight arrival is still split from tram / boat / zeppelin
+        -- arrivals: only a same-continent flight arrival waives the next
+        -- untimed flight's UNTIMED_BOARD, so collapsing them would let a
+        -- cheaper tram arrival hide the cheaper connecting flight.
+        local fly = (mode == "flight") and "f" or ""
+        return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. kind .. fly
     end
     return tostring(nodeId) .. "\1" .. (coordless and "1" or "0") .. "\1" .. tostring(mode or "") .. "\1" .. tostring(cycleId or "") .. "\1" .. kind
 end
