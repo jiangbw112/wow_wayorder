@@ -1546,7 +1546,7 @@ r = addon.Planner.Plan({
 modes, allText = collectModes(r)
 print("  tanaris-sw no fp official boat: status=" .. tostring(r.status) .. " modes=" .. table.concat(modes, ",") .. " stay=[" .. stayAboardText(r) .. "]")
 check("tanaris-sw no fp official boat is ok and uses boat", r.ok == true and hasMode(modes, "boat"), tostring(r.status) .. " " .. allText)
-check("tanaris-sw no fp uses the recorded 热砂港→Powderfuse boat", allText:find("热砂港", 1, true) and allText:find("Powderfuse", 1, true), allText)
+check("tanaris-sw no fp uses the recorded 热砂港→爆破引线港 boat", allText:find("热砂港", 1, true) and (allText:find("爆破引线港", 1, true) or allText:find("Powderfuse", 1, true)), allText)
 check("tanaris-sw no fp last mile names land via 赤脊山 and 艾尔文森林", allText:find("途经赤脊山", 1, true) and allText:find("艾尔文森林", 1, true), allText)
 check("tanaris-sw no fp does not invent a direct 米奈希尔↔奥伯丁 boat", not (allText:find("在米奈希尔港乘船前往奥伯丁", 1, true) or allText:find("在奥伯丁乘船前往米奈希尔港", 1, true)), allText)
 
@@ -3744,6 +3744,140 @@ check("issue47 flies to 污染山麓 in Hyjal 2482", prev47.mode == "flight" and
 check("issue47 last leg rides within Hyjal 2482 from 污染山麓 to 林中工坊", last47.mode == "ride" and lastFrom47.mapId == 2482 and lastTo47.mapId == 2482 and near47(lastFrom47.x, 0.55) and near47(lastFrom47.y, 0.828) and near47(lastTo47.x, 0.6010) and near47(lastTo47.y, 0.6118), tostring(last47.mode) .. " " .. tostring(lastFrom47.label) .. "(" .. tostring(lastFrom47.mapId) .. ")->" .. tostring(lastTo47.label) .. "(" .. tostring(lastTo47.mapId) .. ")" .. desc47)
 check("issue47 last leg is not the cross-zone ride from Everlook 1452", not (lastFrom47.mapId == 1452), tostring(lastFrom47.label) .. " mapId=" .. tostring(lastFrom47.mapId) .. desc47)
 check("issue47 does not land at Everlook before the last ride", not (prevTo47.mapId == 1452), tostring(prevTo47.label) .. " mapId=" .. tostring(prevTo47.mapId) .. desc47)
+end)()
+
+;(function()
+-- Riverglades zhCN regression (follows the Issue #47 Hyjal fix, PR #48).
+-- The Riverglades pack nodes farholde_keep / rogmar had no nameCN, so a zhCN
+-- opened-flight list that only has the compound names "法霍德要塞，河林" /
+-- "洛格玛，河林" left those flights unknown (treated as not opened) and routes
+-- into or out of Riverglades fell back to cross-zone land rides.
+-- Riverglades has no official uiMapID in the pack; 2001 is the test-only id
+-- already bound to 河林 in TEST_ZONE_MAPS. Flight coordinates are the pack
+-- values: Farholde Keep 60.6, 81.4; Rog'mar 59.6, 45.2.
+-- Farholde Keep only links to Lakeshire, Morgan's Vigil and Thelsamar, so an
+-- Alliance list with only the start flight and 法霍德要塞 cannot fly there
+-- (no connecting flight is opened). The cases therefore also open the
+-- connecting flight (Lakeshire / Thelsamar), as a player who reached
+-- Riverglades by flight would have.
+local rgMaps = {
+    [1453] = { "Stormwind City", "暴风城" }, [1455] = { "Ironforge", "铁炉堡" },
+    [1433] = { "Redridge Mountains", "赤脊山" }, [1432] = { "Loch Modan", "洛克莫丹" },
+    [1428] = { "Burning Steppes", "燃烧平原" }, [1418] = { "Badlands", "荒芜之地" },
+    [2001] = { "Riverglades", "河林" },
+}
+for id, n in pairs(rgMaps) do
+    addon.Planner.SetMapInfo(id, { mapId = id, zone = n[1], zoneCN = n[2], name = n[2] })
+end
+local function rgDesc(r)
+    local s = ""
+    for i = 1, #(r.legs or {}) do
+        local l = r.legs[i]
+        local f, t = l.from or {}, l.to or {}
+        s = s .. string.format(" [%d %s %s(%s)->%s(%s)]", i, tostring(l.mode), tostring(f.label), tostring(f.mapId), tostring(t.label), tostring(t.mapId))
+    end
+    return s
+end
+local function nearRG(a, b)
+    return type(a) == "number" and math.abs(a - b) < 0.001
+end
+local function rgFlightTo(r, label, mapId, x, y)
+    for i = 1, #(r.legs or {}) do
+        local l = r.legs[i]
+        local t = l.to or {}
+        if l.mode == "flight" and t.mapId == mapId and (label == nil or t.label == label) and nearRG(t.x, x) and nearRG(t.y, y) then
+            return true
+        end
+    end
+    return false
+end
+local function rgFlightFrom(r, label, mapId, x, y)
+    for i = 1, #(r.legs or {}) do
+        local l = r.legs[i]
+        local f = l.from or {}
+        if l.mode == "flight" and f.mapId == mapId and (label == nil or f.label == label) and nearRG(f.x, x) and nearRG(f.y, y) then
+            return true
+        end
+    end
+    return false
+end
+
+-- 1. Alliance in Stormwind, into Riverglades (Powderfuse Port dock 80.6, 54.6).
+local rIn = addon.Planner.Plan({
+    origin = { mapId = 1453, x = 0.50, y = 0.60 },
+    player = { faction = "alliance", level = 60 },
+    stops = { { id = "user:rg-in", source = "user", label = "爆破引线港", mapId = 2001, x = 0.806, y = 0.546 } },
+    taxi = { nodes = {
+        { name = "暴风城", isUndiscovered = false },
+        { name = "湖畔镇", isUndiscovered = false },
+        { name = "法霍德要塞，河林", isUndiscovered = false },
+    } },
+}, "fastest")
+local legsIn = rIn.legs or {}
+local lastIn = legsIn[#legsIn] or {}
+local lastInFrom, lastInTo = lastIn.from or {}, lastIn.to or {}
+local dIn = rgDesc(rIn)
+print("  riverglades alliance stormwind->powderfuse: status=" .. tostring(rIn.status) .. dIn)
+check("riverglades alliance inbound route is ok", rIn.ok == true and rIn.status == "ok", tostring(rIn.status) .. " " .. tostring(rIn.message))
+check("riverglades alliance inbound flies to 法霍德要塞 in Riverglades 2001", rgFlightTo(rIn, "法霍德要塞", 2001, 0.606, 0.814), dIn)
+check("riverglades alliance inbound last leg rides within Riverglades 2001 from 法霍德要塞", lastIn.mode == "ride" and lastInFrom.mapId == 2001 and lastInTo.mapId == 2001 and nearRG(lastInFrom.x, 0.606) and nearRG(lastInFrom.y, 0.814) and nearRG(lastInTo.x, 0.806) and nearRG(lastInTo.y, 0.546), tostring(lastIn.mode) .. " " .. tostring(lastInFrom.label) .. "(" .. tostring(lastInFrom.mapId) .. ")->" .. tostring(lastInTo.label) .. "(" .. tostring(lastInTo.mapId) .. ")" .. dIn)
+check("riverglades alliance inbound does not end with a cross-zone ride from Lakeshire 1433", lastInFrom.mapId ~= 1433, tostring(lastInFrom.label) .. " mapId=" .. tostring(lastInFrom.mapId) .. dIn)
+
+-- 2. Alliance in Ironforge, into Riverglades (Farholde Keep flight 60.6, 81.4).
+local rIF = addon.Planner.Plan({
+    origin = { mapId = 1455, x = 0.558, y = 0.480 },
+    player = { faction = "alliance", level = 60 },
+    stops = { { id = "user:rg-if", source = "user", label = "法霍德要塞", mapId = 2001, x = 0.606, y = 0.814 } },
+    taxi = { nodes = {
+        { name = "铁炉堡", isUndiscovered = false },
+        { name = "塞尔萨玛", isUndiscovered = false },
+        { name = "法霍德要塞，河林", isUndiscovered = false },
+    } },
+}, "fastest")
+local legsIF = rIF.legs or {}
+local lastIF = legsIF[#legsIF] or {}
+local lastIFFrom = lastIF.from or {}
+local dIF = rgDesc(rIF)
+print("  riverglades alliance ironforge->farholde: status=" .. tostring(rIF.status) .. dIF)
+check("riverglades alliance ironforge route is ok", rIF.ok == true and rIF.status == "ok", tostring(rIF.status) .. " " .. tostring(rIF.message))
+check("riverglades alliance ironforge flies to 法霍德要塞 in Riverglades 2001", rgFlightTo(rIF, "法霍德要塞", 2001, 0.606, 0.814), dIF)
+check("riverglades alliance ironforge does not end with a cross-zone ride from Thelsamar 1432", not (lastIF.mode == "ride" and lastIFFrom.mapId == 1432), tostring(lastIF.mode) .. " " .. tostring(lastIFFrom.label) .. " mapId=" .. tostring(lastIFFrom.mapId) .. dIF)
+
+-- 3. Alliance leaving Riverglades (from Powderfuse Port) for Stormwind.
+local rOut = addon.Planner.Plan({
+    origin = { mapId = 2001, x = 0.806, y = 0.546 },
+    player = { faction = "alliance", level = 60 },
+    stops = { { id = "user:rg-out", source = "user", label = "暴风城", mapId = 1453, x = 0.50, y = 0.60 } },
+    taxi = { nodes = {
+        { name = "暴风城", isUndiscovered = false },
+        { name = "湖畔镇", isUndiscovered = false },
+        { name = "法霍德要塞，河林", isUndiscovered = false },
+    } },
+}, "fastest")
+local legsOut = rOut.legs or {}
+local firstOut = legsOut[1] or {}
+local firstOutTo = firstOut.to or {}
+local dOut = rgDesc(rOut)
+print("  riverglades alliance powderfuse->stormwind: status=" .. tostring(rOut.status) .. dOut)
+check("riverglades alliance outbound route is ok", rOut.ok == true and rOut.status == "ok", tostring(rOut.status) .. " " .. tostring(rOut.message))
+check("riverglades alliance outbound first rides within Riverglades 2001 to 法霍德要塞", firstOut.mode == "ride" and firstOutTo.mapId == 2001 and nearRG(firstOutTo.x, 0.606) and nearRG(firstOutTo.y, 0.814), tostring(firstOut.mode) .. " ->" .. tostring(firstOutTo.label) .. "(" .. tostring(firstOutTo.mapId) .. ")" .. dOut)
+check("riverglades alliance outbound flies out from 法霍德要塞 in Riverglades 2001", rgFlightFrom(rOut, "法霍德要塞", 2001, 0.606, 0.814), dOut)
+check("riverglades alliance outbound does not ride across zones to Lakeshire 1433 first", not (firstOut.mode == "ride" and firstOutTo.mapId == 1433), tostring(firstOutTo.label) .. " mapId=" .. tostring(firstOutTo.mapId) .. dOut)
+
+-- 4. Horde in Kargath, into Riverglades (Rog'mar 59.6, 45.2).
+local rH = addon.Planner.Plan({
+    origin = { mapId = 1418, x = 0.04, y = 0.47 },
+    player = { faction = "horde", level = 60 },
+    stops = { { id = "user:rg-horde", source = "user", label = "洛格玛", mapId = 2001, x = 0.596, y = 0.452 } },
+    taxi = { nodes = {
+        { name = "卡加斯", isUndiscovered = false },
+        { name = "洛格玛，河林", isUndiscovered = false },
+    } },
+}, "fastest")
+local dH = rgDesc(rH)
+print("  riverglades horde kargath->rogmar: status=" .. tostring(rH.status) .. dH)
+check("riverglades horde inbound route is ok", rH.ok == true and rH.status == "ok", tostring(rH.status) .. " " .. tostring(rH.message))
+check("riverglades horde inbound flies from Kargath to 洛格玛 in Riverglades 2001", rgFlightTo(rH, "洛格玛", 2001, 0.596, 0.452), dH)
 end)()
 
 print("----")

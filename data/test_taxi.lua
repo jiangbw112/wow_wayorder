@@ -332,8 +332,10 @@ local southshoreCompound = addon.Taxi.LookupPackFlightNames("南海镇，希尔�
 check("compound zh 南海镇，希尔斯布莱德 matches Southshore", southshoreCompound and southshoreCompound.name == "Southshore" and southshoreCompound.nameCN == "南海镇", southshoreCompound and tostring(southshoreCompound.name))
 local theramoreCompound = addon.Taxi.LookupPackFlightNames("塞拉摩，尘泥沼泽")
 check("compound zh 塞拉摩，尘泥沼泽 matches Theramore", theramoreCompound and theramoreCompound.name == "Theramore" and theramoreCompound.nameCN == "塞拉摩", theramoreCompound and tostring(theramoreCompound.name))
-check("法霍德要塞，河林 is not a pack flight", addon.Taxi.LookupPackFlightNames("法霍德要塞，河林") == nil)
-check("法霍德要塞 short name is not a pack flight", addon.Taxi.LookupPackFlightNames("法霍德要塞") == nil)
+local farholdeCompound = addon.Taxi.LookupPackFlightNames("法霍德要塞，河林")
+check("compound zh 法霍德要塞，河林 matches Farholde Keep", farholdeCompound and farholdeCompound.name == "Farholde Keep" and farholdeCompound.nameCN == "法霍德要塞", farholdeCompound and tostring(farholdeCompound.name) .. "/" .. tostring(farholdeCompound.nameCN))
+local farholdeShort = addon.Taxi.LookupPackFlightNames("法霍德要塞")
+check("short zh 法霍德要塞 matches Farholde Keep", farholdeShort and farholdeShort.name == "Farholde Keep" and farholdeShort.nameCN == "法霍德要塞", farholdeShort and tostring(farholdeShort.name) .. "/" .. tostring(farholdeShort.nameCN))
 
 local attachedThorium = addon.Taxi.AttachPackNames({ name = "瑟银哨塔，灼热峡谷" })
 check("AttachPackNames fills pack names from 瑟银哨塔，灼热峡谷", attachedThorium.name == "Thorium Point" and attachedThorium.nameCN == "瑟银哨塔", tostring(attachedThorium.name) .. "/" .. tostring(attachedThorium.nameCN))
@@ -342,7 +344,7 @@ check("AttachPackNames fills pack names from 南海镇，希尔斯布莱德", at
 local attachedTheramore = addon.Taxi.AttachPackNames({ name = "塞拉摩，尘泥沼泽" })
 check("AttachPackNames fills pack names from 塞拉摩，尘泥沼泽", attachedTheramore.name == "Theramore" and attachedTheramore.nameCN == "塞拉摩", tostring(attachedTheramore.name) .. "/" .. tostring(attachedTheramore.nameCN))
 local attachedFarholde = addon.Taxi.AttachPackNames({ name = "法霍德要塞，河林" })
-check("AttachPackNames does not invent 法霍德要塞 pack names", attachedFarholde.name == "法霍德要塞，河林" and attachedFarholde.nameCN == nil, tostring(attachedFarholde.name) .. "/" .. tostring(attachedFarholde.nameCN))
+check("AttachPackNames fills pack names from 法霍德要塞，河林", attachedFarholde.name == "Farholde Keep" and attachedFarholde.nameCN == "法霍德要塞", tostring(attachedFarholde.name) .. "/" .. tostring(attachedFarholde.nameCN))
 
 -- Already-persisted compound names are discovered without reopening the taxi map.
 local keepDiscovered = WayorderDB.discoveredTaxi
@@ -365,11 +367,11 @@ local snapPersistedCN = addon.Taxi.Snapshot(1453)
 local persistedThorium = nodeByName(snapPersistedCN.nodes, "Thorium Point") or nodeByName(snapPersistedCN.nodes, "瑟银哨塔")
 local persistedSouthshore = nodeByName(snapPersistedCN.nodes, "Southshore") or nodeByName(snapPersistedCN.nodes, "南海镇")
 local persistedTheramore = nodeByName(snapPersistedCN.nodes, "Theramore") or nodeByName(snapPersistedCN.nodes, "塞拉摩")
-local persistedFarholde = nodeByName(snapPersistedCN.nodes, "法霍德要塞") or nodeByName(snapPersistedCN.nodes, "法霍德要塞，河林")
+local persistedFarholde = nodeByName(snapPersistedCN.nodes, "Farholde Keep") or nodeByName(snapPersistedCN.nodes, "法霍德要塞") or nodeByName(snapPersistedCN.nodes, "法霍德要塞，河林")
 check("persisted 瑟银哨塔，灼热峡谷 is discovered as Thorium Point", persistedThorium and persistedThorium.isUndiscovered == false and persistedThorium.name == "Thorium Point" and persistedThorium.nameCN == "瑟银哨塔", persistedThorium and tostring(persistedThorium.name) .. "/" .. tostring(persistedThorium.nameCN) .. "/" .. tostring(persistedThorium.isUndiscovered))
 check("persisted 南海镇，希尔斯布莱德 is discovered as Southshore", persistedSouthshore and persistedSouthshore.isUndiscovered == false and persistedSouthshore.name == "Southshore" and persistedSouthshore.nameCN == "南海镇", persistedSouthshore and tostring(persistedSouthshore.name) .. "/" .. tostring(persistedSouthshore.nameCN) .. "/" .. tostring(persistedSouthshore.isUndiscovered))
 check("persisted 塞拉摩，尘泥沼泽 is discovered as Theramore", persistedTheramore and persistedTheramore.isUndiscovered == false and persistedTheramore.name == "Theramore" and persistedTheramore.nameCN == "塞拉摩", persistedTheramore and tostring(persistedTheramore.name) .. "/" .. tostring(persistedTheramore.nameCN) .. "/" .. tostring(persistedTheramore.isUndiscovered))
-check("persisted 法霍德要塞，河林 stays a local name and is not a pack flight", persistedFarholde and persistedFarholde.isUndiscovered == false and persistedFarholde.name == "法霍德要塞，河林" and persistedFarholde.nameCN == nil, persistedFarholde and tostring(persistedFarholde.name) .. "/" .. tostring(persistedFarholde.nameCN) .. "/" .. tostring(persistedFarholde.isUndiscovered))
+check("persisted 法霍德要塞，河林 is discovered as Farholde Keep", persistedFarholde and persistedFarholde.isUndiscovered == false and persistedFarholde.name == "Farholde Keep" and persistedFarholde.nameCN == "法霍德要塞", persistedFarholde and tostring(persistedFarholde.name) .. "/" .. tostring(persistedFarholde.nameCN) .. "/" .. tostring(persistedFarholde.isUndiscovered))
 
 -- RememberDiscovered must not write flight "place, zone" into mapIdByZoneName,
 -- and must not clear correct zone bindings. 2548 is only an unreliable frame
@@ -587,7 +589,36 @@ local summitCompound = addon.Taxi.LookupPackFlightNames("永恒之巅，海加�
 check("issue47 compound zh 永恒之巅，海加尔山 matches Summit of Eternity", summitCompound and summitCompound.name == "Summit of Eternity" and summitCompound.nameCN == "永恒之巅", summitCompound and tostring(summitCompound.name) .. "/" .. tostring(summitCompound.nameCN))
 local attachedTainted = addon.Taxi.AttachPackNames({ name = "污染山麓，海加尔山" })
 check("issue47 AttachPackNames fills pack names from 污染山麓，海加尔山", attachedTainted.name == "Tainted Foothills" and attachedTainted.nameCN == "污染山麓", tostring(attachedTainted.name) .. "/" .. tostring(attachedTainted.nameCN))
-check("issue47 法霍德要塞，河林 is still not a pack flight", addon.Taxi.LookupPackFlightNames("法霍德要塞，河林") == nil)
+-- Riverglades: the pack nodes farholde_keep / rogmar had no nameCN, so a zhCN
+-- snapshot that recorded "法霍德要塞，河林" or "洛格玛，河林" never matched and the
+-- opened Riverglades flight was dropped (unknown counts as not opened).
+-- nameCN now comes from client flight lists ("法霍德要塞，河林" in Issue #22,
+-- #29, #32, #47; "洛格玛，河林" in Issue #22, 2026-11-29) and the client names
+-- recorded in RouteData/BindLocations.lua (foreverera-riverglades).
+local farholdeCompoundRG = addon.Taxi.LookupPackFlightNames("法霍德要塞，河林")
+check("riverglades compound zh 法霍德要塞，河林 matches Farholde Keep", farholdeCompoundRG and farholdeCompoundRG.name == "Farholde Keep" and farholdeCompoundRG.nameCN == "法霍德要塞", farholdeCompoundRG and tostring(farholdeCompoundRG.name) .. "/" .. tostring(farholdeCompoundRG.nameCN))
+local farholdeShortRG = addon.Taxi.LookupPackFlightNames("法霍德要塞")
+check("riverglades short zh 法霍德要塞 matches Farholde Keep", farholdeShortRG and farholdeShortRG.name == "Farholde Keep" and farholdeShortRG.nameCN == "法霍德要塞", farholdeShortRG and tostring(farholdeShortRG.name) .. "/" .. tostring(farholdeShortRG.nameCN))
+local farholdeENRG = addon.Taxi.LookupPackFlightNames("Farholde Keep")
+check("riverglades English Farholde Keep still matches", farholdeENRG and farholdeENRG.name == "Farholde Keep", farholdeENRG and tostring(farholdeENRG.name))
+local rogmarCompoundRG = addon.Taxi.LookupPackFlightNames("洛格玛，河林")
+check("riverglades compound zh 洛格玛，河林 matches Rog'mar", rogmarCompoundRG and rogmarCompoundRG.name == "Rog'mar" and rogmarCompoundRG.nameCN == "洛格玛", rogmarCompoundRG and tostring(rogmarCompoundRG.name) .. "/" .. tostring(rogmarCompoundRG.nameCN))
+local rogmarShortRG = addon.Taxi.LookupPackFlightNames("洛格玛")
+check("riverglades short zh 洛格玛 matches Rog'mar", rogmarShortRG and rogmarShortRG.name == "Rog'mar" and rogmarShortRG.nameCN == "洛格玛", rogmarShortRG and tostring(rogmarShortRG.name) .. "/" .. tostring(rogmarShortRG.nameCN))
+local attachedFarholdeRG = addon.Taxi.AttachPackNames({ name = "法霍德要塞，河林" })
+check("riverglades AttachPackNames fills pack names from 法霍德要塞，河林", attachedFarholdeRG.name == "Farholde Keep" and attachedFarholdeRG.nameCN == "法霍德要塞", tostring(attachedFarholdeRG.name) .. "/" .. tostring(attachedFarholdeRG.nameCN))
+
+local keepDiscoveredRG = WayorderDB.discoveredTaxi
+WayorderDB.discoveredTaxi = {
+    ["n:法霍德要塞，河林"] = { name = "法霍德要塞，河林", isUndiscovered = false },
+    ["n:洛格玛，河林"] = { name = "洛格玛，河林", isUndiscovered = false },
+}
+local snapRG = addon.Taxi.Snapshot(1453)
+local persistedFarholdeRG = nodeByName(snapRG.nodes, "Farholde Keep") or nodeByName(snapRG.nodes, "法霍德要塞")
+local persistedRogmarRG = nodeByName(snapRG.nodes, "Rog'mar") or nodeByName(snapRG.nodes, "洛格玛")
+check("riverglades persisted 法霍德要塞，河林 is discovered as Farholde Keep", persistedFarholdeRG and persistedFarholdeRG.isUndiscovered == false and persistedFarholdeRG.name == "Farholde Keep" and persistedFarholdeRG.nameCN == "法霍德要塞", persistedFarholdeRG and tostring(persistedFarholdeRG.name) .. "/" .. tostring(persistedFarholdeRG.nameCN) .. "/" .. tostring(persistedFarholdeRG.isUndiscovered))
+check("riverglades persisted 洛格玛，河林 is discovered as Rog'mar", persistedRogmarRG and persistedRogmarRG.isUndiscovered == false and persistedRogmarRG.name == "Rog'mar" and persistedRogmarRG.nameCN == "洛格玛", persistedRogmarRG and tostring(persistedRogmarRG.name) .. "/" .. tostring(persistedRogmarRG.nameCN) .. "/" .. tostring(persistedRogmarRG.isUndiscovered))
+WayorderDB.discoveredTaxi = keepDiscoveredRG
 
 local keepDiscovered47 = WayorderDB.discoveredTaxi
 WayorderDB.discoveredTaxi = {

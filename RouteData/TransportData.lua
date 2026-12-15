@@ -147,7 +147,7 @@ addon.TransportData = {
     {
       id = "farholde_keep",
       name = "Farholde Keep",
-      nameCN = nil,
+      nameCN = "法霍德要塞",
       kind = "flight",
       zone = "Riverglades",
       zoneCN = "河林",
@@ -168,7 +168,7 @@ addon.TransportData = {
       hardAvoidFor = "horde",
       capital = false,
       confidence = "client",
-      notes = "新飞点。官方中文名未确认，暂用英文。连边同时被 SenseOS（70790）与 wowforever.be（70862）列出。",
+      notes = "新飞点。中文名「法霍德要塞」来自客户端飞点列表（「法霍德要塞，河林」）。连边同时被 SenseOS（70790）与 wowforever.be（70862）列出。",
     },
     {
       id = "flame_crest",
@@ -451,7 +451,7 @@ addon.TransportData = {
     {
       id = "rogmar",
       name = "Rog'mar",
-      nameCN = nil,
+      nameCN = "洛格玛",
       kind = "flight",
       zone = "Riverglades",
       zoneCN = "河林",
@@ -472,7 +472,7 @@ addon.TransportData = {
       hardAvoidFor = "alliance",
       capital = false,
       confidence = "client",
-      notes = "新飞点。官方中文名未确认，暂用英文。",
+      notes = "新飞点。中文名「洛格玛」来自客户端飞点列表（「洛格玛，河林」）与社区整理的客户端名称。",
     },
     {
       id = "sentinel_hill",
@@ -1501,7 +1501,7 @@ addon.TransportData = {
     {
       id = "powderfuse_port",
       name = "Powderfuse Port",
-      nameCN = nil,
+      nameCN = "爆破引线港",
       kind = "dock",
       zone = "Riverglades",
       zoneCN = "河林",
@@ -1517,7 +1517,7 @@ addon.TransportData = {
       hardAvoidFor = nil,
       capital = false,
       confidence = "client",
-      notes = "官方宣布的蒸汽港航线终点。官方中文名未确认。客户端有飞点行但无航线，见 unroutedNodes。",
+      notes = "官方宣布的蒸汽港航线终点。中文名「爆破引线港」来自社区整理的客户端名称。客户端有飞点行但无航线，见 unroutedNodes。",
     },
     {
       id = "darnassus",
