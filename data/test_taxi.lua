@@ -568,6 +568,40 @@ check("Taxi never calls UseItem", not taxiSrc:find("UseItem(", 1, true))
 check("Taxi never calls UseAction", not taxiSrc:find("UseAction(", 1, true))
 check("Taxi never calls CastSpell", not taxiSrc:find("CastSpell(", 1, true))
 
+-- Issue #47: the Hyjal flight points had no nameCN, so a zhCN snapshot that
+-- recorded "污染山麓，海加尔山" never matched Tainted Foothills and the opened
+-- flight was dropped (unknown counts as not opened). nameCN now comes from
+-- the client flight lists: "污染山麓，海加尔山" (Issue #47 report) and
+-- "永恒之巅，海加尔山" (Issue #22 opened list, 2026-11-29).
+;(function()
+if addon.Taxi.ResetPackFlightIndex then
+    addon.Taxi.ResetPackFlightIndex()
+end
+local taintedCompound = addon.Taxi.LookupPackFlightNames("污染山麓，海加尔山")
+check("issue47 compound zh 污染山麓，海加尔山 matches Tainted Foothills", taintedCompound and taintedCompound.name == "Tainted Foothills" and taintedCompound.nameCN == "污染山麓", taintedCompound and tostring(taintedCompound.name) .. "/" .. tostring(taintedCompound.nameCN))
+local taintedShort = addon.Taxi.LookupPackFlightNames("污染山麓")
+check("issue47 short zh 污染山麓 matches Tainted Foothills", taintedShort and taintedShort.name == "Tainted Foothills" and taintedShort.nameCN == "污染山麓", taintedShort and tostring(taintedShort.name) .. "/" .. tostring(taintedShort.nameCN))
+local taintedEN = addon.Taxi.LookupPackFlightNames("Tainted Foothills")
+check("issue47 English Tainted Foothills still matches", taintedEN and taintedEN.name == "Tainted Foothills", taintedEN and tostring(taintedEN.name))
+local summitCompound = addon.Taxi.LookupPackFlightNames("永恒之巅，海加尔山")
+check("issue47 compound zh 永恒之巅，海加尔山 matches Summit of Eternity", summitCompound and summitCompound.name == "Summit of Eternity" and summitCompound.nameCN == "永恒之巅", summitCompound and tostring(summitCompound.name) .. "/" .. tostring(summitCompound.nameCN))
+local attachedTainted = addon.Taxi.AttachPackNames({ name = "污染山麓，海加尔山" })
+check("issue47 AttachPackNames fills pack names from 污染山麓，海加尔山", attachedTainted.name == "Tainted Foothills" and attachedTainted.nameCN == "污染山麓", tostring(attachedTainted.name) .. "/" .. tostring(attachedTainted.nameCN))
+check("issue47 法霍德要塞，河林 is still not a pack flight", addon.Taxi.LookupPackFlightNames("法霍德要塞，河林") == nil)
+
+local keepDiscovered47 = WayorderDB.discoveredTaxi
+WayorderDB.discoveredTaxi = {
+    ["n:污染山麓，海加尔山"] = { name = "污染山麓，海加尔山", isUndiscovered = false },
+    ["n:永恒之巅，海加尔山"] = { name = "永恒之巅，海加尔山", isUndiscovered = false },
+}
+local snap47 = addon.Taxi.Snapshot(1453)
+local persistedTainted = nodeByName(snap47.nodes, "Tainted Foothills") or nodeByName(snap47.nodes, "污染山麓")
+local persistedSummit = nodeByName(snap47.nodes, "Summit of Eternity") or nodeByName(snap47.nodes, "永恒之巅")
+check("issue47 persisted 污染山麓，海加尔山 is discovered as Tainted Foothills", persistedTainted and persistedTainted.isUndiscovered == false and persistedTainted.name == "Tainted Foothills" and persistedTainted.nameCN == "污染山麓", persistedTainted and tostring(persistedTainted.name) .. "/" .. tostring(persistedTainted.nameCN) .. "/" .. tostring(persistedTainted.isUndiscovered))
+check("issue47 persisted 永恒之巅，海加尔山 is discovered as Summit of Eternity", persistedSummit and persistedSummit.isUndiscovered == false and persistedSummit.name == "Summit of Eternity" and persistedSummit.nameCN == "永恒之巅", persistedSummit and tostring(persistedSummit.name) .. "/" .. tostring(persistedSummit.nameCN) .. "/" .. tostring(persistedSummit.isUndiscovered))
+WayorderDB.discoveredTaxi = keepDiscovered47
+end)()
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)
