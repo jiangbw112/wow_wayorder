@@ -3646,6 +3646,106 @@ end
 end)()
 
 
+;(function()
+-- Issue #47 (1.0.1 live report): Alliance 60 in Burning Steppes 1428
+-- (0.4664, 0.4527), hearth bound to Ironforge and ready, single turn-in
+-- 96796 林中工坊 in Mount Hyjal 2482 (0.6010, 0.6118). The 31 opened flights
+-- include "污染山麓，海加尔山" and "法霍德要塞，河林". Before the fix the pack node
+-- tainted_foothills had no nameCN, so the opened Hyjal flight was treated as
+-- unknown and the route ended with a cross-zone ride from Everlook (1452) to
+-- 林中工坊. Fastest route must now fly to 污染山麓 in Hyjal 2482 and ride within
+-- 2482 to 林中工坊. Coordinates and the opened-flight list are copied from the
+-- issue; 法霍德要塞 is not added to the transport pack.
+local issue47Maps = {
+    [1428] = { "Burning Steppes", "燃烧平原" }, [1455] = { "Ironforge", "铁炉堡" },
+    [1437] = { "Wetlands", "湿地" }, [1445] = { "Dustwallow Marsh", "尘泥沼泽" },
+    [1452] = { "Winterspring", "冬泉谷" }, [2482] = { "Mount Hyjal", "海加尔山" },
+}
+for id, n in pairs(issue47Maps) do
+    addon.Planner.SetMapInfo(id, { mapId = id, zone = n[1], zoneCN = n[2], name = n[2] })
+end
+local issue47Taxi = {
+    nodes = {
+        { name = "Stormwind", nameCN = "暴风城", isUndiscovered = false },
+        { name = "Sentinel Hill", nameCN = "哨兵岭", isUndiscovered = false },
+        { name = "Lakeshire", nameCN = "湖畔镇", isUndiscovered = false },
+        { name = "Ironforge", nameCN = "铁炉堡", isUndiscovered = false },
+        { name = "Menethil Harbor", nameCN = "米奈希尔港", isUndiscovered = false },
+        { name = "Thalanaar", nameCN = "萨兰纳尔", isUndiscovered = false },
+        { name = "Ratchet", nameCN = "棘齿城", isUndiscovered = false },
+        { name = "Theramore", nameCN = "塞拉摩", isUndiscovered = false },
+        { name = "Morgan's Vigil", nameCN = "摩根的岗哨", isUndiscovered = false },
+        { name = "Darkshire", nameCN = "夜色镇", isUndiscovered = false },
+        { name = "Gadgetzan", nameCN = "加基森", isUndiscovered = false },
+        { name = "Nethergarde Keep", nameCN = "守望堡", isUndiscovered = false },
+        { name = "Nijel's Point", nameCN = "尼耶尔前哨站", isUndiscovered = false },
+        { name = "Talrendis Point", nameCN = "塔伦迪斯营地", isUndiscovered = false },
+        { name = "Feathermoon", nameCN = "羽月要塞", isUndiscovered = false },
+        { name = "Thorium Point", nameCN = "瑟银哨塔", isUndiscovered = false },
+        { name = "Aerie Peak", nameCN = "鹰巢山", isUndiscovered = false },
+        { name = "法霍德要塞，河林", isUndiscovered = false },
+        { name = "Southshore", nameCN = "南海镇", isUndiscovered = false },
+        { name = "Rut'theran Village", nameCN = "鲁瑟兰村", isUndiscovered = false },
+        { name = "Auberdine", nameCN = "奥伯丁", isUndiscovered = false },
+        { name = "Everlook", nameCN = "永望镇", isUndiscovered = false },
+        { name = "Light's Hope Chapel", nameCN = "圣光之愿礼拜堂", isUndiscovered = false },
+        { name = "Booty Bay", nameCN = "藏宝海湾", isUndiscovered = false },
+        { name = "Chillwind Camp", nameCN = "冰风岗", isUndiscovered = false },
+        { name = "Talonbranch Glade", nameCN = "刺枝林地", isUndiscovered = false },
+        { name = "Moonglade", nameCN = "月光林地", isUndiscovered = false },
+        { name = "Marshal's Refuge", nameCN = "马绍尔营地", isUndiscovered = false },
+        { name = "Cenarion Hold", nameCN = "塞纳里奥要塞", isUndiscovered = false },
+        { name = "污染山麓，海加尔山", isUndiscovered = false },
+        { name = "Astranaar", nameCN = "阿斯特兰纳", isUndiscovered = false },
+    },
+}
+check("issue47 opened flight list has 31 entries", #issue47Taxi.nodes == 31, tostring(#issue47Taxi.nodes))
+local r47 = addon.Planner.Plan({
+    origin = { mapId = 1428, x = 0.4664, y = 0.4527 },
+    player = {
+        faction = "alliance",
+        level = 60,
+        bindLocation = "铁炉堡",
+        hearthCooldownKnown = true,
+        hearthReady = true,
+    },
+    stops = {
+        {
+            id = "quest:96796",
+            source = "quest_turnin",
+            label = "林中工坊",
+            questId = 96796,
+            mapId = 2482,
+            x = 0.6010,
+            y = 0.6118,
+        },
+    },
+    taxi = issue47Taxi,
+}, "fastest")
+local modes47, text47 = collectModes(r47)
+local legs47 = r47.legs or {}
+local n47 = #legs47
+local last47 = legs47[n47] or {}
+local prev47 = legs47[n47 - 1] or {}
+local lastFrom47, lastTo47 = last47.from or {}, last47.to or {}
+local prevTo47 = prev47.to or {}
+local function near47(a, b)
+    return type(a) == "number" and math.abs(a - b) < 0.001
+end
+local desc47 = ""
+for i = 1, n47 do
+    local l = legs47[i]
+    local f, t = l.from or {}, l.to or {}
+    desc47 = desc47 .. string.format(" [%d %s %s(%s)->%s(%s)]", i, tostring(l.mode), tostring(f.label), tostring(f.mapId), tostring(t.label), tostring(t.mapId))
+end
+print("  issue47 burning-steppes-hyjal: status=" .. tostring(r47.status) .. " modes=" .. table.concat(modes47, ",") .. desc47)
+check("issue47 route is ok", r47.ok == true and r47.status == "ok", tostring(r47.status) .. " " .. tostring(r47.message))
+check("issue47 flies to 污染山麓 in Hyjal 2482", prev47.mode == "flight" and prevTo47.mapId == 2482 and near47(prevTo47.x, 0.55) and near47(prevTo47.y, 0.828), tostring(prev47.mode) .. " -> " .. tostring(prevTo47.label) .. " mapId=" .. tostring(prevTo47.mapId) .. desc47)
+check("issue47 last leg rides within Hyjal 2482 from 污染山麓 to 林中工坊", last47.mode == "ride" and lastFrom47.mapId == 2482 and lastTo47.mapId == 2482 and near47(lastFrom47.x, 0.55) and near47(lastFrom47.y, 0.828) and near47(lastTo47.x, 0.6010) and near47(lastTo47.y, 0.6118), tostring(last47.mode) .. " " .. tostring(lastFrom47.label) .. "(" .. tostring(lastFrom47.mapId) .. ")->" .. tostring(lastTo47.label) .. "(" .. tostring(lastTo47.mapId) .. ")" .. desc47)
+check("issue47 last leg is not the cross-zone ride from Everlook 1452", not (lastFrom47.mapId == 1452), tostring(lastFrom47.label) .. " mapId=" .. tostring(lastFrom47.mapId) .. desc47)
+check("issue47 does not land at Everlook before the last ride", not (prevTo47.mapId == 1452), tostring(prevTo47.label) .. " mapId=" .. tostring(prevTo47.mapId) .. desc47)
+end)()
+
 print("----")
 if failed > 0 then
     print("FAILED " .. failed)

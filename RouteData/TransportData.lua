@@ -1231,7 +1231,7 @@ addon.TransportData = {
     {
       id = "summit_of_eternity",
       name = "Summit of Eternity",
-      nameCN = nil,
+      nameCN = "永恒之巅",
       kind = "flight",
       zone = "Mount Hyjal",
       zoneCN = "海加尔山",
@@ -1247,7 +1247,7 @@ addon.TransportData = {
       hardAvoidFor = nil,
       capital = false,
       confidence = "client",
-      notes = "新飞点，双方可用。官方中文名未确认。仅通 Tainted Foothills。",
+      notes = "新飞点，双方可用。中文名「永恒之巅」来自客户端飞点列表（「永恒之巅，海加尔山」）。仅通 Tainted Foothills。",
     },
     {
       id = "sun_rock_retreat",
@@ -1272,7 +1272,7 @@ addon.TransportData = {
     {
       id = "tainted_foothills",
       name = "Tainted Foothills",
-      nameCN = nil,
+      nameCN = "污染山麓",
       kind = "flight",
       zone = "Mount Hyjal",
       zoneCN = "海加尔山",
@@ -1293,7 +1293,7 @@ addon.TransportData = {
       hardAvoidFor = nil,
       capital = false,
       confidence = "client",
-      notes = "新飞点，双方可用。官方中文名未确认。通永望镇与 Summit of Eternity。",
+      notes = "新飞点，双方可用。中文名「污染山麓」来自客户端飞点列表（「污染山麓，海加尔山」）。通永望镇与 Summit of Eternity。",
     },
     {
       id = "talonbranch_glade",
